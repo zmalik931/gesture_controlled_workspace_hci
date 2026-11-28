@@ -1,0 +1,4 @@
+PySide6
+PyOpenGL
+numpy
+# already in your project for hand tracking: opencv-python, mediapipe

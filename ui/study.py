@@ -1,0 +1,476 @@
+"""Usability Study page: a controlled experiment you can run with real participants.
+
+Each participant does four timed tasks (move / rotate / resize / combined) on a target-matching pad, once with
+hand gestures and once with the mouse. Completion time and errors are logged to study_logs/tasks.csv and the
+System Usability Scale (SUS) answers to study_logs/sus.csv - ready for the evaluation chapter of the report."""
+import math
+import time
+
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QRadioButton, QVBoxLayout, QWidget)
+
+from core.settings import settings
+from core.study_log import DIR, SUS_QUESTIONS, StudyLog, sus_label, sus_score
+from tracking.hand_worker import HandWorker
+from ui.components import Card, GradientButton, ScrollPage, make_label
+from ui.gesture_tutorial import PracticePad, _clamp
+from ui.theme import MUTED
+
+GREEN = "#34D399"
+STRIP = 40                    # bottom strip of the pad reserved for hints
+
+# name, what must match, target (x, y, angle, scale)
+TASKS = [
+    ("Move", {"pos"}, (0.78, 0.30, 0.0, 1.0), "Move the square onto the dashed outline."),
+    ("Rotate", {"rot"}, (0.5, 0.5, 90.0, 1.0), "Turn the square until its white arrow points like the outline's."),
+    ("Resize", {"scale"}, (0.5, 0.5, 0.0, 1.8), "Make the square the same size as the dashed outline."),
+    ("Combined", {"pos", "rot", "scale"}, (0.25, 0.62, 45.0, 0.7), "Move, rotate and resize to match the outline."),
+]
+DWELL = 0.7                   # seconds the square must stay on target
+
+
+class StudyPad(PracticePad):
+    completed = Signal()
+    error_made = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.hint = ""
+        self.target, self.need = None, set()
+        self.input_mode = "mouse"           # "mouse" | "gesture"
+        self._rot_last = None
+        self._match_since = None
+        self._was_grabbing = False
+        self.timer = QTimer(self)
+        self.timer.setInterval(40)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start()
+
+    # ---- geometry helpers ----------------------------------------------------------
+    def _area(self):
+        return self.width(), self.height() - STRIP
+
+    def matches(self):
+        if self.target is None:
+            return False
+        w, h = self._area()
+        tx, ty, ta, ts = self.target
+        ok = True
+        if "pos" in self.need:
+            ok &= math.hypot((self.center[0] - tx) * w, (self.center[1] - ty) * h) < 0.06 * min(w, h)
+        if "rot" in self.need:
+            ok &= abs((self.angle - ta + 180) % 360 - 180) < 10
+        if "scale" in self.need:
+            ok &= abs(self.factor - ts) / ts < 0.12
+        return bool(ok)
+
+    def start_task(self, target, need):
+        self.reset()
+        self.target, self.need = target, need
+        self._match_since, self._was_grabbing = None, False
+
+    def stop_task(self):
+        self.target, self._match_since = None, None
+        self.update()
+
+    def _tick(self):
+        if self.target is None:
+            return
+        if self.matches():
+            self._match_since = self._match_since or time.monotonic()
+            if time.monotonic() - self._match_since >= DWELL:
+                self.target = None
+                self.completed.emit()
+        else:
+            self._match_since = None
+        self.update()
+
+    def _after_input(self):
+        grabbing = self._grab is not None
+        if self._was_grabbing and not grabbing and self.target is not None and not self.matches():
+            self.error_made.emit()                     # let go of the square before reaching the target
+        self._was_grabbing = grabbing
+
+    # ---- input -----------------------------------------------------------------------------
+    def apply_gesture(self, gf):
+        if self.input_mode != "gesture":
+            return
+        super().apply_gesture(gf)
+        self._after_input()
+
+    def _mapped(self, pos):
+        w, h = self._area()
+        return pos.x() / max(1, w), pos.y() / max(1, h)
+
+    def mousePressEvent(self, e):
+        if self.input_mode != "mouse" or self.target is None:
+            return
+        if e.button() == Qt.LeftButton:
+            m = self._mapped(e.position())
+            w, h = self._area()
+            if math.hypot((m[0] - self.center[0]) * w, (m[1] - self.center[1]) * h) <= self._radius():
+                self._grab = (self.center[0] - m[0], self.center[1] - m[1])
+        elif e.button() == Qt.RightButton:
+            self._rot_last = e.position().x()
+        self._after_input()
+        self.update()
+
+    def mouseMoveEvent(self, e):
+        if self.input_mode != "mouse":
+            return
+        if self._grab:
+            m = self._mapped(e.position())
+            w, h = self._area()
+            half = min(w, h) * 0.14 * self.factor * 1.3
+            mx, my = min(0.45, half / w), min(0.45, half / h)
+            self.center = (_clamp(m[0] + self._grab[0], mx, 1 - mx), _clamp(m[1] + self._grab[1], my, 1 - my))
+        elif self._rot_last is not None:
+            self.angle = (self.angle + (e.position().x() - self._rot_last) * 0.6 * settings.rotation_sign) % 360
+            self._rot_last = e.position().x()
+        self.update()
+
+    def mouseReleaseEvent(self, e):
+        self._grab = None
+        self._rot_last = None
+        self._after_input()
+        self.update()
+
+    def wheelEvent(self, e):
+        if self.input_mode == "mouse" and self.target is not None:
+            self.factor = _clamp(self.factor * (1 + e.angleDelta().y() * 0.001), 0.5, 2.5)
+            self.update()
+
+    # ---- drawing ---------------------------------------------------------------------------------
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self.target is None:
+            return
+        w, h = self._area()
+        tx, ty, ta, ts = self.target
+        half = min(w, h) * 0.14 * ts
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.translate(tx * w, ty * h)
+        p.rotate(ta)
+        hit = self._match_since is not None
+        pen = QPen(QColor(GREEN if hit else "#F8FAFC"), 2.4, Qt.DashLine)
+        p.setPen(pen)
+        p.setBrush(QColor(52, 211, 153, 40) if hit else Qt.NoBrush)
+        p.drawRoundedRect(QRectF(-half, -half, half * 2, half * 2), 14, 14)
+        p.setPen(QPen(QColor(GREEN if hit else "#F8FAFC"), 2))
+        p.drawLine(QPointF(0, -half * 0.78), QPointF(0, -half * 0.35))   # arrow stem shows the target angle
+
+
+class StudyPage(ScrollPage):
+    def __init__(self, parent=None):
+        super().__init__("Usability Study", parent=parent)
+        self.worker = None
+        self.log = StudyLog()
+        self.task_index = -1
+        self.running = False
+        self.sus_groups = []
+
+        self.body.addWidget(make_label(
+            "Run this with real participants (aim for 8-12). Alternate which condition goes first so practice "
+            "does not bias the result. Results are saved to the study_logs folder next to the app.",
+            13, 400, MUTED, True))
+
+        top = QHBoxLayout()
+        top.setSpacing(20)
+        left = QWidget()
+        left.setFixedWidth(340)
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.setSpacing(16)
+        ll.addWidget(self._setup_card())
+        ll.addWidget(self._camera_card())
+        ll.addStretch(1)
+        top.addWidget(left, 0)
+        top.addWidget(self._task_card(), 1)
+        self.body.addLayout(top)
+
+        self.sus_card = self._sus_card()
+        self.sus_card.hide()
+        self.body.addWidget(self.sus_card)
+        self.body.addStretch(1)
+
+        self.clock = QTimer(self)
+        self.clock.setInterval(100)
+        self.clock.timeout.connect(self._update_clock)
+        self.pad.completed.connect(self._task_completed)
+        self.pad.error_made.connect(self._error)
+        self._set_condition()
+        QApplication.instance().aboutToQuit.connect(self.shutdown)
+
+    # ---- cards -----------------------------------------------------------------------------------------
+    def _setup_card(self):
+        card = Card(radius=16, hover_glow=False)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 16)
+        lay.setSpacing(10)
+        lay.addWidget(make_label("Session setup", 15, 700))
+        edit_style = ("QLineEdit,QComboBox{background:#0E1428;border:1px solid #25304F;border-radius:10px;"
+                      "padding:9px 12px;color:#F1F5F9;}QLineEdit:focus{border-color:#4F8CFF;}"
+                      "QComboBox QAbstractItemView{background:#0E1428;color:#F1F5F9;}")
+        self.pid = QLineEdit()
+        self.pid.setPlaceholderText("Participant ID (e.g. P01)")
+        self.condition = QComboBox()
+        self.condition.addItem("Hand gestures", "gesture")
+        self.condition.addItem("Mouse (baseline)", "mouse")
+        for w in (self.pid, self.condition):
+            w.setStyleSheet(edit_style)
+        self.condition.currentIndexChanged.connect(self._set_condition)
+        lay.addWidget(self.pid)
+        lay.addWidget(self.condition)
+        folder = GradientButton("Open results folder", primary=False, height=34)
+        folder.clicked.connect(self._open_folder)
+        lay.addWidget(folder)
+        return card
+
+    def _camera_card(self):
+        card = Card(radius=16, hover_glow=False)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 16)
+        lay.setSpacing(10)
+        lay.addWidget(make_label("Camera (gesture condition)", 15, 700))
+        self.preview = QLabel("Camera is off")
+        self.preview.setAlignment(Qt.AlignCenter)
+        self.preview.setFixedSize(300, 190)
+        self.preview.setStyleSheet("background:#070B18;border-radius:10px;color:#A8B5C9;")
+        lay.addWidget(self.preview, 0, Qt.AlignHCenter)
+        self.cam_status = make_label("Off.", 12, 400, MUTED, True)
+        self.cam_btn = GradientButton("Start camera", height=38)
+        self.cam_btn.clicked.connect(self._toggle_camera)
+        lay.addWidget(self.cam_status)
+        lay.addWidget(self.cam_btn)
+        self.camera_card = card
+        return card
+
+    def _task_card(self):
+        card = Card(radius=16, hover_glow=False)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 16)
+        lay.setSpacing(10)
+        self.task_title = make_label("Task 1 of 4", 15, 700)
+        self.task_text = make_label("", 13, 600, "#8FB4FF", True)
+        self.clock_label = make_label("", 12, 400, MUTED)
+        self.pad = StudyPad()
+        self.pad.setMinimumHeight(340)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.start_btn = GradientButton("Start task 1", height=38)
+        self.start_btn.clicked.connect(self._start_task)
+        self.skip_btn = GradientButton("Give up on this task", primary=False, height=38)
+        self.skip_btn.clicked.connect(self._skip)
+        self.skip_btn.hide()
+        row.addWidget(self.start_btn)
+        row.addWidget(self.skip_btn)
+        lay.addWidget(self.task_title)
+        lay.addWidget(self.task_text)
+        lay.addWidget(self.clock_label)
+        lay.addWidget(self.pad, 1)
+        lay.addLayout(row)
+        self.results = make_label("", 12, 400, MUTED, True)
+        lay.addWidget(self.results)
+        self._show_task_text()
+        return card
+
+    def _sus_card(self):
+        card = Card(radius=16, hover_glow=False)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(22, 18, 22, 20)
+        lay.setSpacing(10)
+        lay.addWidget(make_label("Questionnaire (System Usability Scale)", 16, 700))
+        lay.addWidget(make_label("Rate each statement about the method you just used: 1 = strongly disagree, "
+                                 "5 = strongly agree.", 12, 400, MUTED, True))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
+        style = "QRadioButton{color:#CBD5E1;spacing:4px;}"
+        for i, q in enumerate(SUS_QUESTIONS):
+            grid.addWidget(make_label(f"{i + 1}. {q}", 12, 400, "#E2E8F0", True), i, 0)
+            group = QButtonGroup(self)
+            for v in range(1, 6):
+                rb = QRadioButton(str(v))
+                rb.setStyleSheet(style)
+                group.addButton(rb, v)
+                grid.addWidget(rb, i, v)
+            self.sus_groups.append(group)
+        grid.setColumnStretch(0, 1)
+        lay.addLayout(grid)
+        self.fatigue = QComboBox()
+        self.fatigue.setStyleSheet("QComboBox{background:#0E1428;border:1px solid #25304F;border-radius:8px;"
+                                   "padding:6px 10px;color:#F1F5F9;}QComboBox QAbstractItemView{background:#0E1428;color:#F1F5F9;}")
+        for v, t in enumerate(["1 - no arm fatigue", "2", "3", "4", "5 - very tired arm"], start=1):
+            self.fatigue.addItem(t, v)
+        frow = QHBoxLayout()
+        frow.addWidget(make_label("How tired did your arm feel?", 12, 600))
+        frow.addWidget(self.fatigue)
+        frow.addStretch(1)
+        lay.addLayout(frow)
+        self.sus_btn = GradientButton("Save answers", height=38)
+        self.sus_btn.clicked.connect(self._save_sus)
+        self.sus_result = make_label("", 13, 600, GREEN, True)
+        lay.addWidget(self.sus_btn)
+        lay.addWidget(self.sus_result)
+        return card
+
+    # ---- flow ---------------------------------------------------------------------------------------------
+    def _mode(self):
+        return self.condition.currentData()
+
+    def _set_condition(self):
+        self.pad.input_mode = self._mode()
+        self.camera_card.setVisible(self._mode() == "gesture")
+
+    def _show_task_text(self):
+        i = max(0, self.task_index + 1) if not self.running else self.task_index
+        i = min(i, len(TASKS) - 1)
+        name, _need, _t, text = TASKS[i]
+        self.task_title.setText(f"Task {i + 1} of {len(TASKS)}: {name}")
+        self.task_text.setText(text)
+        self.start_btn.setText(f"Start task {i + 1}")
+
+    def _start_task(self):
+        if not self.pid.text().strip():
+            self.results.setText("Enter a participant ID first.")
+            return
+        if self._mode() == "gesture" and self.worker is None:
+            self.results.setText("Start the camera first (gesture condition).")
+            return
+        self.results.setText("")
+        self.task_index += 1
+        name, need, target, text = TASKS[self.task_index]
+        self.running = True
+        self.pid.setEnabled(False)
+        self.condition.setEnabled(False)
+        self.sus_card.hide()
+        self.start_btn.hide()
+        self.skip_btn.show()
+        self._show_task_text()
+        self.pad.start_task(target, need)
+        self.log.start()
+        self.clock.start()
+
+    def _update_clock(self):
+        self.clock_label.setText(f"Time: {self.log.elapsed():.1f} s    ·    errors: {self.log.errors}")
+
+    def _error(self):
+        self.log.add_error()
+
+    def _task_completed(self):
+        self._finish(True)
+
+    def _skip(self):
+        self.pad.stop_task()
+        self._finish(False)
+
+    def _finish(self, completed):
+        if not self.running:
+            return
+        self.clock.stop()
+        self.running = False
+        name = TASKS[self.task_index][0]
+        r = self.log.finish(self.pid.text().strip(), self._mode(), name, completed)
+        try:
+            self.log.save_trial(r)
+        except OSError as exc:
+            self.results.setText(f"Could not write results: {exc}")
+        self.clock_label.setText("")
+        self.results.setText(f"{name}: {'done' if completed else 'skipped'} in {r.seconds:.1f} s with {r.errors} "
+                             f"error(s).")
+        self.skip_btn.hide()
+        if self.task_index + 1 < len(TASKS):
+            self.start_btn.show()
+            self._show_task_text()
+        else:
+            self.sus_card.show()
+            self.task_title.setText("All tasks finished")
+            self.task_text.setText("Now ask the participant to fill in the questionnaire below.")
+
+    def _save_sus(self):
+        answers = [g.checkedId() for g in self.sus_groups]
+        if any(a < 1 for a in answers):
+            self.sus_result.setStyleSheet("color:#F59E0B;")
+            self.sus_result.setText("Please answer all ten statements.")
+            return
+        score = sus_score(answers)
+        try:
+            self.log.save_sus(self.pid.text().strip(), self._mode(), answers, self.fatigue.currentData())
+        except OSError as exc:
+            self.sus_result.setText(f"Could not write results: {exc}")
+            return
+        self.sus_result.setStyleSheet(f"color:{GREEN};")
+        self.sus_result.setText(f"Saved. SUS score {score:.1f} / 100 - {sus_label(score)}. "
+                                "Change the condition or participant to start the next session.")
+        for g in self.sus_groups:
+            g.setExclusive(False)
+            for b in g.buttons():
+                b.setChecked(False)
+            g.setExclusive(True)
+        self.task_index = -1
+        self.pid.setEnabled(True)
+        self.condition.setEnabled(True)
+        self.start_btn.show()
+        self._show_task_text()
+        self.sus_btn.setText("Save answers")
+
+    def _open_folder(self):
+        DIR.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(DIR)))
+
+    # ---- camera ----------------------------------------------------------------------------------------------
+    def _toggle_camera(self):
+        if self.worker is not None:
+            self._stop_camera()
+            return
+        self.worker = HandWorker(self)
+        self.worker.frame_ready.connect(self._on_frame)
+        self.worker.gestures.connect(self._on_gesture)
+        self.worker.status.connect(self._on_status)
+        self.worker.finished.connect(self._on_worker_finished)
+        self.cam_btn.setText("Stop camera")
+        self.cam_status.setText("Starting camera...")
+        self.worker.start()
+
+    def _on_status(self, text):
+        if self.worker is not None:
+            self.cam_status.setText(text)
+
+    def _on_frame(self, img):
+        if self.worker is not None:
+            self.preview.setPixmap(QPixmap.fromImage(img).scaled(
+                self.preview.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+    def _on_gesture(self, gf):
+        if self.worker is not None:
+            self.pad.apply_gesture(gf)
+
+    def _on_worker_finished(self):
+        if self.worker is not None and self.sender() is self.worker:
+            self._stop_camera()
+
+    def _stop_camera(self):
+        w, self.worker = self.worker, None
+        if w is not None:
+            w.stop()
+            w.wait(4000)
+            w.deleteLater()
+        try:
+            self.cam_btn.setText("Start camera")
+            self.preview.clear()
+            self.preview.setText("Camera is off")
+            self.cam_status.setText("Off.")
+            self.pad.clear_cursor()
+        except RuntimeError:
+            pass
+
+    def shutdown(self):
+        self._stop_camera()
+
+    def hideEvent(self, e):
+        if not e.spontaneous() and self.worker is not None:
+            self._stop_camera()
+        super().hideEvent(e)
