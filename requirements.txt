@@ -1,4 +1,7 @@
+# Use Python 3.12 (MediaPipe does not support 3.13 / 3.14 yet)
 PySide6
 PyOpenGL
 numpy
-# already in your project for hand tracking: opencv-python, mediapipe
+opencv-python
+mediapipe
+imageio-ffmpeg

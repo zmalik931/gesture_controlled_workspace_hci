@@ -1,8 +1,8 @@
-"""My Projects + placeholder pages."""
+"""My Projects page."""
 from PySide6.QtCore import Signal
 
 from core.project_store import ProjectStore
-from ui.components import PlaceholderPage, ProjectsView, ScrollPage, confirm_delete
+from ui.components import ProjectsView, ScrollPage, confirm_delete
 
 
 class MyProjectsPage(ScrollPage):
@@ -29,17 +29,3 @@ class MyProjectsPage(ScrollPage):
     def refresh(self):
         query = self.header.search.edit.text()
         self.view.show_projects(self.store.list_projects(query), query)
-
-
-def make_templates_page():
-    return PlaceholderPage(
-        "Room Templates",
-        "Ready-made room layouts will be listed here once template files exist. "
-        "Until then, start from a blank room.", "house",
-        action=("Start a new design", "room_selection"))
-
-
-def make_settings_page():
-    return PlaceholderPage(
-        "Settings",
-        "Camera selection, gesture sensitivity and display options will live here.", "settings")

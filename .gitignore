@@ -1,7 +1,14 @@
+# Python
 .venv/
 venv/
 __pycache__/
 *.pyc
+# Editor
 .vscode/
+# Logs and secrets
 *.log
 .env
+# Personal data created when the app runs (different on every computer)
+settings.json
+projects/
+study_logs/
