@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QSlide
 
 from core.settings import LIMITS, settings
 from ui.calibration import run_calibration
+from ui.learned_dialog import LearnedDialog
 from ui import sound
 from ui.components import Card, GradientButton, ScrollPage, make_label
 from ui.theme import MUTED
@@ -88,6 +89,7 @@ class SettingsPage(ScrollPage):
                         "Used when both hands are visible. Left-handed users can switch here."),
         ]))
         self.body.addWidget(self._calibration_card())
+        self.body.addWidget(self._assistant_card())
         self.body.addWidget(self._card("Rotation", [
             SliderRow("rotate_gain", "Rotation speed", "How far the furniture turns for a given hand turn.",
                       "{:.1f}×", "slow", "fast"),
@@ -139,6 +141,22 @@ class SettingsPage(ScrollPage):
         btn.clicked.connect(self._calibrate)
         lay.addWidget(self.cal_status)
         lay.addWidget(btn, 0, Qt.AlignLeft)
+        return card
+
+    def _assistant_card(self):
+        card = self._card("Intelligent assistance", [
+            make_label("While hand tracking is on, GESTURA learns how you use gestures and adapts to you. It only "
+                       "changes interaction settings, never your design. Every change is announced with the reason "
+                       "and an Undo button; if you undo a change or set a value yourself, it stops adjusting that "
+                       "setting.", 12, 400, MUTED, True),
+            self._check("adaptive_pinch", "Tune pinch strictness to my hand while I work"),
+            self._check("adaptive_smoothing", "Steady the cursor when my arm seems tired"),
+            self._check("wellbeing_tips", "Suggest a break or help when I seem tired or stuck"),
+            self._check("adaptive_hints", "Fade hints for gestures I have mastered"),
+        ])
+        btn = GradientButton("See what GESTURA has learned", primary=False, height=38)
+        btn.clicked.connect(lambda: LearnedDialog(self).exec())
+        card.layout().addWidget(btn, 0, Qt.AlignLeft)
         return card
 
     def _calibrate(self):

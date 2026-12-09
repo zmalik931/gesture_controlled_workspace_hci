@@ -43,7 +43,10 @@ CAMERA_FIXES = [
 ]
 
 INTERACTION_FIXES = [
-    ("Pinching is hard (or happens by accident)", "Run Settings → Calibration, or change Pinch strictness."),
+    ("Pinching is hard (or happens by accident)", "GESTURA adjusts this for you as you work. You can also run "
+                                                  "Settings → Calibration, or change Pinch strictness."),
+    ("A card says GESTURA adapted to me", "The assistant changed a setting and says why. Press Undo if you prefer "
+                                          "the old value - it will not change that setting again this session."),
     ("The cursor shakes", "Lower Cursor smoothing in Settings, or turn on Snap to grid."),
     ("My arm gets tired", "Rest your elbow on the desk, use dwell-click, or switch to the mouse at any time. "
                           "Break reminders are in Settings."),
@@ -128,7 +131,9 @@ class HelpDialog(QDialog):
         lay.addWidget(self._heading("Privacy"))
         lay.addWidget(make_label("The camera is used only while hand tracking is on. Frames are processed on this "
                                  "computer, are never saved and never leave it. Study results are saved only in the "
-                                 "study_logs folder next to the app.", 13, 400, MUTED, True))
+                                 "study_logs folder next to the app. The adaptive assistant keeps only numbers and counts in profile.json "
+                                 "(see Settings → Intelligent assistance → See what GESTURA has learned), and you can "
+                                 "erase them at any time.", 13, 400, MUTED, True))
         lay.addStretch(1)
         scroll.setWidget(inner)
         outer.addWidget(scroll, 1)
