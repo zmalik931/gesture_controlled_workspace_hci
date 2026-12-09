@@ -88,6 +88,7 @@ class WorkspacePage(QWidget):
         self.view.selection_changed.connect(lambda _i: self._update_selection())
         self.view.scene_changed.connect(self._update_selection)
         self.view.save_requested.connect(self.save)
+        self.view.navigate_requested.connect(self.navigate.emit)
         self.watchdog = FrameWatchdog(10, self)
         self.watchdog.timed_out.connect(lambda: self._fail(NO_IMAGE_TEXT + "."))
         self._track_minutes = 0
@@ -375,6 +376,7 @@ class WorkspacePage(QWidget):
         self.mode.show()
         self.state_chip.setText("Starting")
         self.worker.start()
+        self.view.assist.start_session()                 # the adaptive assistant learns while tracking is on
         self._track_minutes = 0
         self._break_timer.start()
         self.watchdog.start()
@@ -428,6 +430,7 @@ class WorkspacePage(QWidget):
             w.stop()
             w.wait(4000)
             w.deleteLater()
+            self.view.assist.end_session()               # saves what was learned to profile.json
         self.track_btn.setText("Enable hand tracking")
         self.preview.clear()
         self.preview.hide()

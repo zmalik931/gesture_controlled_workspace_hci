@@ -45,6 +45,7 @@ SOUNDS = {
     "error":   [(300, 200, 0.22, 0.50, "buzz")],
     "pause":   [(660, 440, 0.16, 0.45, "tone")],
     "resume":  [(440, 660, 0.16, 0.45, "tone")],
+    "assist":  [(698, 698, 0.06, 0.30, "tone"), (880, 880, 0.10, 0.30, "tone")],   # gentle "the assistant has a note"
 }
 
 

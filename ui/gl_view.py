@@ -11,17 +11,19 @@ import time
 from OpenGL.GL import *          # noqa: F401,F403  (fixed-function pipeline)
 from OpenGL.GLU import gluLookAt, gluPerspective
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
 
 from core.collision import fits
 from core.furniture_catalog import CATALOG, PALETTE, half_extents, tinted
 from core.history import History
+from core.profile import profile
 from core.picking import (CAMERA_TARGET, DEFAULT_DIST, DEFAULT_PITCH, DEFAULT_YAW, DIST_RANGE, FOV, PITCH_RANGE,
                           YAW_LIMIT, orbit_eye, ray_item_distance, ray_plane_y, screen_ray)
 from core.scene import ROOM_X, ROOM_Z, Scene
 from core.settings import settings
+from tracking.adaptive import Adaptation, Assistant
 from ui import sound
 
 ROT_SNAP = 15.0
@@ -62,6 +64,8 @@ class HudOverlay(QWidget):
         self.hover = None
         self._dwell_key, self._dwell_start, self._dwell_done = None, 0.0, False
         self._toast, self._toast_until = "", 0.0
+        self.hint = ""               # adaptive hint (only for gestures this person has not mastered yet)
+        self.notice = None           # assistant card: {"title", "text", "buttons": [(key, label)], "until"}
 
     # ---- state from the view -------------------------------------------------------------------
     def set_gesture(self, gf, pos):
@@ -74,6 +78,7 @@ class HudOverlay(QWidget):
 
     def clear_tracking(self):
         self.pos_, self.gf, self.tracking, self.hover = None, None, False, None
+        self.hint = ""
         self._dwell_key = None
         self.update()
 
@@ -81,6 +86,43 @@ class HudOverlay(QWidget):
         self._toast, self._toast_until = text, time.monotonic() + ms / 1000
         self.update()
         QTimer.singleShot(ms + 60, self.update)
+
+    def show_notice(self, title, text, buttons, ms=9000):
+        """Assistant card (top right). Its buttons can be clicked, pinched or dwell-pressed like the toolbar."""
+        self.notice = {"title": title, "text": text, "buttons": buttons, "until": time.monotonic() + ms / 1000}
+        self.update()
+        QTimer.singleShot(ms + 60, self.update)
+
+    def clear_notice(self):
+        self.notice = None
+        self.update()
+
+    def _notice_live(self):
+        if self.notice is not None and time.monotonic() > self.notice["until"]:
+            self.notice = None
+        return self.notice
+
+    NOTICE_FONT, NOTICE_PAD, NOTICE_BTN = ("Segoe UI", 10), 14, 34
+
+    def _notice_rects(self):
+        n = self._notice_live()
+        if n is None:
+            return None, {}, None
+        w = min(380.0, self.width() - 28.0)
+        fm = QFontMetrics(QFont(*self.NOTICE_FONT))
+        text_w = int(w - 2 * self.NOTICE_PAD - 6)
+        text_h = fm.boundingRect(0, 0, text_w, 1000, Qt.TextWordWrap, n["text"]).height()
+        pad = self.NOTICE_PAD
+        h = pad + 20 + 4 + text_h + 10 + self.NOTICE_BTN + pad
+        card = QRectF(self.width() - w - 14, 96, w, h)     # below the status chips and toasts
+        text_rect = QRectF(card.x() + pad + 6, card.y() + pad + 24, text_w, text_h)
+        rects, x = {}, card.right() - pad
+        for key, label in reversed(n["buttons"]):
+            bw = max(64.0, fm.horizontalAdvance(label) + 28.0)
+            x -= bw
+            rects[key] = QRectF(x, card.bottom() - pad - self.NOTICE_BTN, bw, self.NOTICE_BTN)
+            x -= 8
+        return card, rects, text_rect
 
     def set_enabled(self, **flags):
         self.enabled.update(flags)
@@ -91,7 +133,7 @@ class HudOverlay(QWidget):
         self.update()
 
     def is_enabled(self, key):
-        if key.startswith(("add:", "panel")):
+        if key.startswith(("add:", "panel", "notice_")):
             return True
         for k, _l, _c, en, _a in self.panel_entries:
             if k == key:
@@ -157,11 +199,14 @@ class HudOverlay(QWidget):
         return QRectF(x0, y0, w, h), rects
 
     def button_rects(self):
-        return {**self._toolbar_rects(), **self._panel_rects()[1]}
+        return {**self._toolbar_rects(), **self._panel_rects()[1], **self._notice_rects()[1]}
 
     def button_at(self, pos):
         if pos is None:
             return None
+        for key, rect in self._notice_rects()[1].items():
+            if rect.adjusted(-4, -6, 4, 6).contains(pos):
+                return key
         panel_rect, prects = self._panel_rects()
         for key, rect in prects.items():
             if rect.adjusted(-3, -3, 3, 3).contains(pos):
@@ -269,6 +314,38 @@ class HudOverlay(QWidget):
                 self._draw_button(p, prects[key], label, en, key == self.hover and en, active=act, dot=dot,
                                   progress=prog if key == prog_key else 0.0)
 
+        if self.hint and self.tracking and panel_rect is None:     # adaptive hint just above the toolbar
+            p.setFont(QFont("Segoe UI", 10))
+            tw = p.fontMetrics().horizontalAdvance(self.hint) + 32
+            top = min(r.top() for r in rects.values())
+            box = QRectF((self.width() - tw) / 2, top - 40, tw, 30)
+            p.setPen(QPen(QColor("#8B5CF6"), 1.2))
+            p.setBrush(QColor(30, 20, 60, 225))
+            p.drawRoundedRect(box, 15, 15)
+            p.setPen(QColor("#E9D5FF"))
+            p.drawText(box, Qt.AlignCenter, self.hint)
+
+        card, nrects, text_rect = self._notice_rects()
+        if card is not None:                                   # assistant card: what changed and why, with Undo
+            n = self.notice
+            p.setPen(QPen(QColor("#8B5CF6"), 1.4))
+            p.setBrush(QColor(14, 12, 34, 242))
+            p.drawRoundedRect(card, 14, 14)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#8B5CF6"))
+            p.drawRoundedRect(QRectF(card.x() + 8, card.y() + 14, 4, card.height() - 28), 2, 2)
+            p.setPen(QColor("#C4B5FD"))
+            p.setFont(QFont("Segoe UI", 10, QFont.Bold))
+            p.drawText(QRectF(text_rect.x(), card.y() + self.NOTICE_PAD, text_rect.width(), 20),
+                       Qt.AlignLeft | Qt.AlignVCenter, n["title"])
+            p.setPen(QColor("#F1F5F9"))
+            p.setFont(QFont(*self.NOTICE_FONT))
+            p.drawText(text_rect, Qt.TextWordWrap | Qt.AlignLeft | Qt.AlignTop, n["text"])
+            p.setFont(QFont("Segoe UI", 9, QFont.DemiBold))
+            for i, (key, label) in enumerate(n["buttons"]):
+                self._draw_button(p, nrects[key], label, True, key == self.hover,
+                                  progress=prog if key == prog_key else 0.0, primary=i == 0 and len(n["buttons"]) > 1)
+
         gf = self.gf
         if gf is not None and gf.fist_progress > 0:           # fist-hold ring (pause / resume)
             c = QPointF(self.width() / 2, self.height() / 2 - 40)
@@ -333,6 +410,7 @@ class RoomView(QOpenGLWidget):
     scene_changed = Signal()
     action = Signal(str)          # "undo", "redo", "add", "delete", ... (used by the usability study)
     save_requested = Signal()     # the on-screen Save button was pressed
+    navigate_requested = Signal(str)  # the assistant offered a page (e.g. the tutorial) and the user accepted
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -350,6 +428,10 @@ class RoomView(QOpenGLWidget):
         self._pre, self._recorded = None, False
         self._last_mode = "idle"
         self._cube = None
+        self.assist = Assistant(settings, profile)      # the adaptive layer (tracking/adaptive.py)
+        self._pending_ad, self._pending_action = None, None
+        self._g_rot_total, self._g_nosel = 0.0, False
+        self._in_gesture = None
         self.yaw, self.pitch, self.dist = DEFAULT_YAW, DEFAULT_PITCH, DEFAULT_DIST
         self.setMinimumSize(480, 360)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -477,6 +559,7 @@ class RoomView(QOpenGLWidget):
     def undo(self):
         snap = self.history.undo(self.scene.snapshot())
         if snap is not None:
+            self._assist_event("undo")
             self.scene.restore(snap)
             self._after_history("Undone")
             self.action.emit("undo")
@@ -593,6 +676,8 @@ class RoomView(QOpenGLWidget):
 
     def _blocked(self):
         if time.monotonic() - self._last_block > 1.5:
+            if self._in_gesture:
+                self._assist_event("blocked", gesture=self._in_gesture)
             self._last_block = time.monotonic()
             self.overlay.toast("Blocked - there is furniture or a wall in the way", 1500)
             sound.play("blocked")
@@ -627,8 +712,51 @@ class RoomView(QOpenGLWidget):
                 self.update()
 
     # ---- toolbar -------------------------------------------------------------------------
+    # ---- adaptive assistant -----------------------------------------------------------------------
+    def _assist_event(self, name, **info):
+        if self.overlay.tracking:                       # it learns from gesture use only
+            self._assist(self.assist.event(name, **info))
+
+    def _assist(self, outcomes):
+        """Show what the assistant did (with Undo) or suggests (with an optional action) in one card."""
+        if not outcomes:
+            return
+        ads = [o for o in outcomes if isinstance(o, Adaptation)]
+        sugs = [o for o in outcomes if not isinstance(o, Adaptation)]
+        parts = [s.text for s in sugs] + [a.reason + "." for a in ads]
+        buttons = []
+        self._pending_action = next((s.action for s in sugs if s.action), None)
+        if self._pending_action:
+            buttons.append(("notice_action", next(s.action_label for s in sugs if s.action)))
+        self._pending_ad = ads[-1] if ads else None
+        if self._pending_ad:
+            buttons.append(("notice_undo", "Undo"))
+        buttons.append(("notice_close", "No thanks" if self._pending_action else "OK"))
+        title = "Suggestion" if sugs else "GESTURA adapted to you"
+        self.overlay.show_notice(title, "  ".join(parts), buttons, 12000 if sugs else 9000)
+        sound.play("assist")
+        for o in outcomes:
+            self.action.emit("assist:" + (o.setting if isinstance(o, Adaptation) else o.kind))
+
+    def _notice_button(self, key):
+        if key == "notice_undo" and self._pending_ad is not None:
+            self.assist.undo(self._pending_ad)
+            self.overlay.toast("Put back. GESTURA won't change that again this session.", 2600)
+        elif key == "notice_action" and self._pending_action:
+            if self._pending_action == "open_tutorial":
+                self.navigate_requested.emit("tutorial")
+            elif self.assist.accept(self._pending_action):
+                self.overlay.toast("Dwell-click is on - hold the cursor on a button to press it", 2600)
+        self._pending_ad = self._pending_action = None
+        self.overlay.clear_notice()
+
     def trigger(self, key):
         if not self.overlay.is_enabled(key):
+            return
+        if key.startswith("notice_"):
+            sound.play("click")
+            self._notice_button(key)
+            self.action.emit("tool:" + key)
             return
         if key not in ("undo", "redo", "delete", "save") and not key.startswith("add:"):
             sound.play("click")                      # those four play their own sound
@@ -820,6 +948,9 @@ class RoomView(QOpenGLWidget):
         over_button = pos is not None and self.overlay.button_at(pos) is not None
         self._update_hover(self._ndc(pos) if (pos is not None and gf.mode == "idle" and not over_button
                                               and not gf.paused) else None)
+        self._assist(self.assist.observe(gf))
+        self._in_gesture = {"pinch": "move", "rotate": "rotate", "resize": "resize"}.get(gf.mode)
+        self.overlay.hint = self.assist.hint(gf.state, self.selected is not None, self._drag is not None) or ""
 
         if gf.pause_toggled:
             self.end_drag()
@@ -831,13 +962,19 @@ class RoomView(QOpenGLWidget):
             return
 
         if gf.pinch_ended or gf.resize_started:
+            if self._drag is not None:
+                self._assist_event("move_done", moved=self._drag_moved)
             self.end_drag()
         if gf.resize_started:
             self._resize_base = self.selected.scale if self.selected else None
+            if self.selected is None:
+                self._assist_event("no_selection", gesture="resize")
             self._begin_edit()
         if gf.mode == "resize" and self.selected and self._resize_base and gf.scale_ratio:
             self.set_scale(self._resize_base * gf.scale_ratio)
         if gf.resize_ended:
+            if self._resize_base is not None and self.selected is not None:
+                self._assist_event("resize_done", changed=abs(self.selected.scale - self._resize_base) > 0.02)
             self._resize_base = None
             self._end_edit()
 
@@ -845,9 +982,10 @@ class RoomView(QOpenGLWidget):
             if gf.pinch_started:
                 key = self.overlay.button_at(pos)
                 if key:
+                    self._assist_event("button")
                     self.trigger(key)                      # pinching a toolbar button presses it
                 else:
-                    self.begin_drag(self._ndc(pos))
+                    self._assist_event("grab" if self.begin_drag(self._ndc(pos)) else "miss")
             else:
                 self.drag_to(self._ndc(pos))
 
@@ -855,9 +993,18 @@ class RoomView(QOpenGLWidget):
             if self._last_mode != "rotate":
                 self._begin_edit()
                 self._rot_raw = None
+                self._g_rot_total, self._g_nosel = 0.0, False
+            if self.selected is None and not self._g_nosel:
+                self._g_nosel = True
+                self._assist_event("no_selection", gesture="rotate")
             if gf.rotate_delta:
+                before = self.selected.rotation if self.selected else None
                 self.rotate_by(gf.rotate_delta * settings.rotate_gain * settings.rotation_sign)
+                if before is not None and self.selected is not None:
+                    self._g_rot_total += (self.selected.rotation - before + 180) % 360 - 180
         elif self._last_mode == "rotate":
+            if self.selected is not None:
+                self._assist_event("rotate_done", degrees=self._g_rot_total)
             self._end_edit()
             self._rot_raw = None
         self._last_mode = gf.mode
