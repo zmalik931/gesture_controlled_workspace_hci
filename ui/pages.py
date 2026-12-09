@@ -29,3 +29,4 @@ class MyProjectsPage(ScrollPage):
     def refresh(self):
         query = self.header.search.edit.text()
         self.view.show_projects(self.store.list_projects(query), query)
+

@@ -19,11 +19,13 @@ LIMITS = {
     "grid_size": (0.1, 0.5),
     "break_minutes": (0, 30),
     "dwell_seconds": (0.5, 2.5),
+    "sound_volume": (0.0, 1.0),
 }
 
 
 BOOLS = ("rotate_reverse", "snap_grid", "snap_rotation", "show_hints", "avoid_overlap", "dwell_click",
-         "calibrated", "calibration_prompted", "show_welcome", "reduce_motion", "large_ui", "high_contrast")
+         "calibrated", "calibration_prompted", "show_welcome", "reduce_motion", "large_ui", "high_contrast",
+         "sound_feedback")
 
 
 def _clean(name, value):
@@ -59,6 +61,8 @@ class Settings:
     reduce_motion: bool = False     # turn off fades and animations (accessibility)
     large_ui: bool = False          # bigger text everywhere (applies at the next start)
     high_contrast: bool = False     # stronger text and border colours (applies at the next start)
+    sound_feedback: bool = True     # short sounds for grab, drop, undo, blocked moves...
+    sound_volume: float = 0.5       # 0 = silent, 1 = loudest
 
     def __post_init__(self):
         self._listeners = []

@@ -1,6 +1,6 @@
 """Project storage (no Qt imports - pure application logic).
 
-Projects are JSON files in  opengl_app/projects/<id>.json  :
+Projects are JSON files in  projects/<id>.json  (in the main project folder):
     {"name": "My Living Room", "room_type": "Living Room", ...your scene data...}
 An optional  <id>.png  next to it is used as the preview thumbnail.
 "Last modified" is the file's real modification time, so nothing is invented.

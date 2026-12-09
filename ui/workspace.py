@@ -14,6 +14,7 @@ from tracking.fallback import FrameWatchdog, NO_IMAGE_TEXT, friendly, is_failure
 from tracking.hand_worker import HandWorker
 from ui.calibration import run_calibration
 from ui.components import Card, GradientButton, draw_focus_ring, make_label
+from ui import sound
 from ui.gl_view import RoomView
 from ui.theme import MUTED
 
@@ -325,8 +326,10 @@ class WorkspacePage(QWidget):
             self._mark_clean()
             self.save_status.setText("Saved. It now appears on your dashboard.")
             self.view.overlay.toast(f"Saved \"{name}\"")
+            sound.play("save")
         except OSError as exc:
             self.save_status.setText(f"Could not save: {exc}")
+            sound.play("error")
 
     def _update_selection(self):
         it = self.view.selected

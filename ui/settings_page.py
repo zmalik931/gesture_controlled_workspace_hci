@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QSlide
 
 from core.settings import LIMITS, settings
 from ui.calibration import run_calibration
+from ui import sound
 from ui.components import Card, GradientButton, ScrollPage, make_label
 from ui.theme import MUTED
 
@@ -60,6 +61,8 @@ class SliderRow(QWidget):
     def _moved(self, pos):
         settings.set(self.name, self.lo + (self.hi - self.lo) * pos / self.STEPS)
         self.value.setText(self.fmt.format(getattr(settings, self.name)))
+        if self.name == "sound_volume":
+            sound.play("click")                  # let people hear the new volume
 
 
 class SettingsPage(ScrollPage):
@@ -105,6 +108,10 @@ class SettingsPage(ScrollPage):
                         "Holding an arm in the air gets tiring. A gentle reminder appears while hand tracking is on."),
             make_label("Keyboard and mouse always work: Tab and Shift+Tab move between controls, Enter or Space "
                        "presses one. Press F1 for every shortcut.", 12, 400, MUTED, True),
+        ]))
+        self.body.addWidget(self._card("Sound", [
+            self._check("sound_feedback", "Play short sounds when you grab, drop, undo, save or hit something"),
+            SliderRow("sound_volume", "Volume", "How loud the sounds are.", "{:.0%}", "quiet", "loud"),
         ]))
         self.body.addWidget(self._card("Workspace and application", [
             self._check("snap_grid", "Snap furniture to a grid while moving"),

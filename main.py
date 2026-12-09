@@ -1,4 +1,4 @@
-"""GESTURA - entry point.   Run:  python main.py   (from the opengl_app folder)"""
+"""GESTURA - entry point.   Run:  python main.py   (from the main project folder)"""
 import sys
 
 from PySide6.QtCore import QPropertyAnimation

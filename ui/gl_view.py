@@ -22,6 +22,7 @@ from core.picking import (CAMERA_TARGET, DEFAULT_DIST, DEFAULT_PITCH, DEFAULT_YA
                           YAW_LIMIT, orbit_eye, ray_item_distance, ray_plane_y, screen_ray)
 from core.scene import ROOM_X, ROOM_Z, Scene
 from core.settings import settings
+from ui import sound
 
 ROT_SNAP = 15.0
 DARK_BRIGHTNESS = 55
@@ -360,6 +361,7 @@ class RoomView(QOpenGLWidget):
         self.overlay.activated.connect(self.trigger)
         settings.on_change(self._refresh_hud)
         self._refresh_hud()
+        sound.preload()
 
     # ---- camera -------------------------------------------------------------
     def eye(self):
@@ -457,6 +459,7 @@ class RoomView(QOpenGLWidget):
         self.select(item)
         self.scene_changed.emit()
         self.action.emit("add")
+        sound.play("add")
         self._refresh_hud()
         self.overlay.toast(f"Added {CATALOG[kind]['label']} - drag it into place")
 
@@ -467,6 +470,7 @@ class RoomView(QOpenGLWidget):
             self.select(None)
             self.scene_changed.emit()
             self.action.emit("delete")
+            sound.play("delete")
             self._refresh_hud()
             self.overlay.toast("Deleted - press Undo to bring it back")
 
@@ -476,6 +480,7 @@ class RoomView(QOpenGLWidget):
             self.scene.restore(snap)
             self._after_history("Undone")
             self.action.emit("undo")
+            sound.play("undo")
 
     def redo(self):
         snap = self.history.redo(self.scene.snapshot())
@@ -483,6 +488,7 @@ class RoomView(QOpenGLWidget):
             self.scene.restore(snap)
             self._after_history("Redone")
             self.action.emit("redo")
+            sound.play("redo")
 
     def _after_history(self, message):
         self._end_edit()
@@ -540,6 +546,7 @@ class RoomView(QOpenGLWidget):
         hit = ray_plane_y(*self._ray(ndc))
         self._drag = (item, item.x - hit[0], item.z - hit[2]) if hit is not None else None
         self._begin_edit()
+        sound.play("grab")
         return True
 
     def drag_to(self, ndc):
@@ -574,6 +581,7 @@ class RoomView(QOpenGLWidget):
         if self._drag:
             self._end_edit()
             if self._drag_moved:                         # subtle confirmation that the piece was put down
+                sound.play("drop")
                 self.overlay.toast(f"Placed {CATALOG[self._drag[0].kind]['label'].lower()}", 900)
         self._drag = None
         self._drag_moved = False
@@ -587,6 +595,7 @@ class RoomView(QOpenGLWidget):
         if time.monotonic() - self._last_block > 1.5:
             self._last_block = time.monotonic()
             self.overlay.toast("Blocked - there is furniture or a wall in the way", 1500)
+            sound.play("blocked")
 
     def rotate_by(self, degrees):
         it = self.selected
@@ -621,6 +630,8 @@ class RoomView(QOpenGLWidget):
     def trigger(self, key):
         if not self.overlay.is_enabled(key):
             return
+        if key not in ("undo", "redo", "delete", "save") and not key.startswith("add:"):
+            sound.play("click")                      # those four play their own sound
         if key.startswith("add:"):
             self.overlay.set_panel(None)
             self.add_item(key[4:])
@@ -814,6 +825,7 @@ class RoomView(QOpenGLWidget):
             self.end_drag()
             self.overlay.toast("Gestures paused" if gf.paused else "Gestures resumed")
             self.action.emit("pause" if gf.paused else "resume")
+            sound.play("pause" if gf.paused else "resume")
         if gf.paused:
             self._last_mode = "paused"
             return
