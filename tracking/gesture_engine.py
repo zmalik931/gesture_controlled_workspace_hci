@@ -66,6 +66,9 @@ class GestureFrame:
     fist_progress: float = 0.0      # 0..1 while a fist is being held (for the on-screen ring)
     brightness: float | None = None  # camera image brightness, filled in by the camera thread
     lost: bool = False              # no hand visible this frame (a drag may still be held during the grace period)
+    wrist: tuple | None = None      # primary hand's wrist (x, y), unfiltered - used by the fatigue monitor
+    hand_size: float | None = None  # wrist-to-middle-knuckle distance: makes measurements independent of distance
+    raw_point: tuple | None = None  # primary hand's index fingertip, unfiltered - used to measure tremor
 
 
 def _d(a, b):
@@ -182,6 +185,7 @@ class GestureEngine:
 
         # the dominant hand is looked at first (in the mirrored image your right hand is on the right)
         hands = sorted(hands[:2], key=lambda h: h[0][0], reverse=(s.dominant_hand == "right"))
+        gf.wrist, gf.hand_size, gf.raw_point = hands[0][0], _d(hands[0][0], hands[0][9]), hands[0][8]
 
         # --- pause / resume with a held fist ----------------------------------------------------
         fist_pose = any(self._fist(h) for h in hands)
