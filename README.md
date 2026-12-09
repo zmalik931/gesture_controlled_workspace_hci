@@ -12,6 +12,25 @@ select, move, rotate and resize furniture in an OpenGL room. Mouse and keyboard 
 - Settings that apply live: pinch sensitivity, smoothing, dominant hand, snapping, accessibility options
 - Built-in usability study: timed tasks (gestures vs mouse) and a SUS questionnaire, saved as CSV
 - Help dialog (F1) and keyboard shortcuts
+- **Adaptive assistant** that learns from how you use gestures (see below)
+
+## Intelligent assistance
+While hand tracking is on, GESTURA learns from how you use it (`tracking/adaptive.py`):
+
+| Part | Kind | What it does |
+|---|---|---|
+| Pinch adapter | Adaptive | Tunes pinch strictness to your hand. Near misses (fingers almost close enough, then open) make it easier; brief pinches on empty space, or undoing a move straight away, make it stricter. Small, rate-limited steps, bounded by what was measured about your hand. |
+| Fatigue monitor | Affective | Estimates arm fatigue from your wrist slowly dropping, fingertip tremor rising compared with the start of the session, time with your arm raised and missed grabs. When you seem tired it steadies the cursor, suggests a break, then offers dwell-click. After you rest, the cursor speed comes back. |
+| Frustration monitor | Affective | Repeated blocked moves, missed grabs and undos in a short time trigger help for the gesture that is causing trouble. |
+| Mastery tracker | Adaptive | Counts successes and misses per gesture across sessions. Hints fade once a gesture is mastered and come back if it starts failing. |
+
+Design rules (mixed initiative: the assistant suggests, you decide):
+- It never changes your design, only interaction settings and tips.
+- Every change is shown with its reason and an **Undo** button (pinch it, click it or dwell on it).
+- If you undo a change, or set that value yourself, it stops adjusting that setting for the session.
+- Each part can be switched off in **Settings → Intelligent assistance**.
+- What it learns is stored only on this computer in `profile.json` (numbers and counts, never images).
+  **Settings → See what GESTURA has learned** shows all of it and can erase it.
 
 ## Gestures
 | Gesture | Action |
@@ -44,14 +63,15 @@ python main.py
 Other scripts:
 - `python hand_test.py`: camera and hand-tracking check only
 - `python tests/test_gesture_engine.py`: automated tests for the gesture engine
+- `python tests/test_adaptive.py`: automated tests for the adaptive assistant and the user profile
 
 ## Project structure
 ```
 main.py          app entry point (window, navigation, shortcuts)
 camera.py        webcam reader (ffmpeg, background thread)
 core/            app logic without UI: scene, furniture catalog, collision, undo history,
-                 settings, calibration, project storage, templates, study logging
-tracking/        hand tracking: camera + MediaPipe worker thread, gesture engine
+                 settings, calibration, project storage, templates, study logging, user profile
+tracking/        hand tracking: camera + MediaPipe worker thread, gesture engine, adaptive assistant
 ui/              PySide6 pages: welcome, dashboard, 3D view, library, tutorial, study, settings, help
 models/          MediaPipe hand landmark model
 tests/           gesture engine tests
@@ -62,6 +82,7 @@ These are personal to each computer and are not committed to Git:
 - `settings.json`: your settings and calibration
 - `projects/`: saved designs
 - `study_logs/`: usability study results (`tasks.csv`, `sus.csv`)
+- `profile.json`: what the adaptive assistant has learned about you (erase it from Settings)
 
 ## Troubleshooting
 - **No camera picture:** close other apps using the webcam (Zoom, Teams, the Camera app).
