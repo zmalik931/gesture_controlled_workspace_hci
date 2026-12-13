@@ -24,6 +24,7 @@ TASKS = [
     ("Combined", {"pos", "rot", "scale"}, (0.25, 0.62, 45.0, 0.7), "Move, rotate and resize to match the outline."),
 ]
 DWELL = 0.7                   # seconds the square must stay on target
+ASSIST_GRAB = 1.6             # with assistance on, the grab area around the square is this much bigger
 
 
 class StudyPad(PracticePad):
@@ -38,14 +39,19 @@ class StudyPad(PracticePad):
         self._rot_last = None
         self._match_since = None
         self._was_grabbing = False
+        self.assist = False                  # target assistance (easier grabbing)
         self.timer = QTimer(self)
         self.timer.setInterval(40)
         self.timer.timeout.connect(self._tick)
         self.timer.start()
 
-    # ---- geometry helpers 
+    # ---- geometry helpers ----------------------------------------------------------
     def _area(self):
         return self.width(), self.height() - STRIP
+
+    def _radius(self):
+        """How close to the centre of the square a pinch or click still grabs it."""
+        return super()._radius() * (ASSIST_GRAB if self.assist else 1.0)
 
     def matches(self):
         if self.target is None:
@@ -88,11 +94,13 @@ class StudyPad(PracticePad):
             self.error_made.emit()                     # let go of the square before reaching the target
         self._was_grabbing = grabbing
 
-    # input 
+    # ---- input -----------------------------------------------------------------------------
     def apply_gesture(self, gf):
         if self.input_mode != "gesture":
             return
         super().apply_gesture(gf)
+        if gf.resize_started:
+            self._was_grabbing = False       # switching to two-hand resize is not a mistake
         self._after_input()
 
     def _mapped(self, pos):
@@ -137,7 +145,7 @@ class StudyPad(PracticePad):
             self.factor = _clamp(self.factor * (1 + e.angleDelta().y() * 0.001), 0.5, 2.5)
             self.update()
 
-    #  drawing 
+    # ---- drawing ---------------------------------------------------------------------------------
     def paintEvent(self, e):
         super().paintEvent(e)
         if self.target is None:
@@ -147,6 +155,11 @@ class StudyPad(PracticePad):
         half = min(w, h) * 0.14 * ts
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        if self.assist and self._grab is None:          # show the bigger grab area
+            p.setPen(QPen(QColor(139, 92, 246, 150), 1.6, Qt.DotLine))
+            p.setBrush(Qt.NoBrush)
+            r = self._radius()
+            p.drawEllipse(QPointF(self.center[0] * w, self.center[1] * h), r, r)
         p.translate(tx * w, ty * h)
         p.rotate(ta)
         hit = self._match_since is not None
@@ -217,8 +230,14 @@ class StudyPage(ScrollPage):
         for w in (self.pid, self.condition):
             w.setStyleSheet(edit_style)
         self.condition.currentIndexChanged.connect(self._set_condition)
+        self.assist_box = QComboBox()
+        self.assist_box.addItem("Assistance off", False)
+        self.assist_box.addItem("Assistance on", True)
+        self.assist_box.setStyleSheet(edit_style)
+        self.assist_box.currentIndexChanged.connect(self._set_assist)
         lay.addWidget(self.pid)
         lay.addWidget(self.condition)
+        lay.addWidget(self.assist_box)
         self.consent = QCheckBox("I agree to take part")
         self.consent.setStyleSheet("QCheckBox{color:#F1F5F9;spacing:8px;}")
         note = make_label("Your results are saved on this computer under an ID, not your name. "
@@ -327,6 +346,13 @@ class StudyPage(ScrollPage):
         self.pad.input_mode = self._mode()
         self.camera_card.setVisible(self._mode() == "gesture")
 
+    def _assist_label(self):
+        return "on" if self.assist_box.currentData() else "off"
+
+    def _set_assist(self):
+        self.pad.assist = self.assist_box.currentData()
+        self.pad.update()
+
     def _show_task_text(self):
         i = max(0, self.task_index + 1) if not self.running else self.task_index
         i = min(i, len(TASKS) - 1)
@@ -351,6 +377,7 @@ class StudyPage(ScrollPage):
         self.running = True
         self.pid.setEnabled(False)
         self.condition.setEnabled(False)
+        self.assist_box.setEnabled(False)
         self.consent.setEnabled(False)
         self.sus_card.hide()
         self.start_btn.hide()
@@ -379,7 +406,7 @@ class StudyPage(ScrollPage):
         self.clock.stop()
         self.running = False
         name = TASKS[self.task_index][0]
-        r = self.log.finish(self.pid.text().strip(), self._mode(), name, completed)
+        r = self.log.finish(self.pid.text().strip(), self._mode(), name, completed, self._assist_label())
         try:
             self.log.save_trial(r)
         except OSError as exc:
@@ -394,7 +421,7 @@ class StudyPage(ScrollPage):
         else:
             self.sus_card.show()
             self.task_title.setText("All tasks finished")
-            self.task_text.setText("Fill in the questionnaire below.")
+            self.task_text.setText("Now ask the participant to fill in the questionnaire below.")
 
     def _save_sus(self):
         answers = [g.checkedId() for g in self.sus_groups]
@@ -404,7 +431,8 @@ class StudyPage(ScrollPage):
             return
         score = sus_score(answers)
         try:
-            self.log.save_sus(self.pid.text().strip(), self._mode(), answers, self.fatigue.currentData())
+            self.log.save_sus(self.pid.text().strip(), self._mode(), answers, self.fatigue.currentData(),
+                              self._assist_label())
         except OSError as exc:
             self.sus_result.setText(f"Could not write results: {exc}")
             return
@@ -419,6 +447,7 @@ class StudyPage(ScrollPage):
         self.task_index = -1
         self.pid.setEnabled(True)
         self.condition.setEnabled(True)
+        self.assist_box.setEnabled(True)
         self.consent.setEnabled(True)
         self.start_btn.show()
         self._show_task_text()
@@ -428,7 +457,7 @@ class StudyPage(ScrollPage):
         DIR.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(DIR)))
 
-    # ---- camera 
+    # ---- camera ----------------------------------------------------------------------------------------------
     def _toggle_camera(self):
         if self.worker is not None:
             self._stop_camera()
