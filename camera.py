@@ -61,19 +61,36 @@ class FfmpegCamera:
         self._stop = False
         self._errors = []
 
-    def _build_cmd(self):
+    def _build_cmd(self, name, video_format, ask_size):
+        cmd = [self._ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "dshow", *video_format]
+        if ask_size:
+            cmd += ["-video_size", f"{self.width}x{self.height}", "-framerate", str(self.fps)]
+        # "-vf scale" makes sure every frame has the size we expect, whatever the camera sends
+        return cmd + ["-i", f"video={name}", "-vf", f"scale={self.width}:{self.height}",
+                      "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+
+    def start(self, timeout=8.0):
+        """Try the preferred format first, then let the camera choose. Not every webcam offers MJPEG."""
         names = list_cameras(self._ffmpeg)
         if not names:
             raise RuntimeError("ffmpeg found no cameras.")
         name = names[min(self.device, len(names) - 1)]
         print("Using camera:", name)
-        return [self._ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "dshow",
-                *self.extra, "-video_size", f"{self.width}x{self.height}",
-                "-framerate", str(self.fps), "-i", f"video={name}",
-                "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+        attempts = [(self.extra, True),      # MJPEG at 640x480
+                    ([], True),              # any format at 640x480
+                    ([], False)]             # the camera's own default settings
+        for video_format, ask_size in attempts:
+            message = self._try_start(self._build_cmd(name, video_format, ask_size), timeout)
+            if message is None:
+                return
+            print("Camera attempt failed:", message)
+        raise RuntimeError("Camera did not start: " + message)
 
-    def start(self, timeout=8.0):
-        cmd = self._build_cmd()
+    def _try_start(self, cmd, timeout):
+        """Return None when frames arrive, otherwise ffmpeg's error text."""
+        self._stop = False
+        self._frame = None
+        self._errors = []
         self._proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -86,13 +103,14 @@ class FfmpegCamera:
         end = time.time() + timeout
         while time.time() < end:
             if self._frame is not None:
-                return
+                return None
             if self._proc.poll() is not None:
                 break
             time.sleep(0.05)
-        message = " ".join(self._errors[-5:]) or "no frames received"
         self.stop()
-        raise RuntimeError("Camera did not start: " + message)
+        self._thread.join(timeout=2)
+        self._err_thread.join(timeout=2)
+        return " ".join(self._errors[-5:]) or "no frames received"
 
     def _read_frames(self):
         size = self.width * self.height * 3
