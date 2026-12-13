@@ -1,14 +1,9 @@
-"""Usability Study page: a controlled experiment you can run with real participants.
-
-Each participant does four timed tasks (move / rotate / resize / combined) on a target-matching pad, once with
-hand gestures and once with the mouse. Completion time and errors are logged to study_logs/tasks.csv and the
-System Usability Scale (SUS) answers to study_logs/sus.csv - ready for the evaluation chapter of the report."""
 import math
 import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QRadioButton, QVBoxLayout, QWidget)
 
 from core.settings import settings
@@ -48,7 +43,7 @@ class StudyPad(PracticePad):
         self.timer.timeout.connect(self._tick)
         self.timer.start()
 
-    # ---- geometry helpers ----------------------------------------------------------
+    # ---- geometry helpers 
     def _area(self):
         return self.width(), self.height() - STRIP
 
@@ -93,7 +88,7 @@ class StudyPad(PracticePad):
             self.error_made.emit()                     # let go of the square before reaching the target
         self._was_grabbing = grabbing
 
-    # ---- input -----------------------------------------------------------------------------
+    # input 
     def apply_gesture(self, gf):
         if self.input_mode != "gesture":
             return
@@ -142,7 +137,7 @@ class StudyPad(PracticePad):
             self.factor = _clamp(self.factor * (1 + e.angleDelta().y() * 0.001), 0.5, 2.5)
             self.update()
 
-    # ---- drawing ---------------------------------------------------------------------------------
+    #  drawing 
     def paintEvent(self, e):
         super().paintEvent(e)
         if self.target is None:
@@ -224,6 +219,13 @@ class StudyPage(ScrollPage):
         self.condition.currentIndexChanged.connect(self._set_condition)
         lay.addWidget(self.pid)
         lay.addWidget(self.condition)
+        self.consent = QCheckBox("I agree to take part")
+        self.consent.setStyleSheet("QCheckBox{color:#F1F5F9;spacing:8px;}")
+        note = make_label("Your results are saved on this computer under an ID, not your name. "
+                          "Camera video is not recorded. You can stop at any time.", 12, 400, MUTED, True)
+        self.pid.textChanged.connect(lambda _t: self.consent.setChecked(False))   # new person, new consent
+        lay.addWidget(note)
+        lay.addWidget(self.consent)
         folder = GradientButton("Open results folder", primary=False, height=34)
         folder.clicked.connect(self._open_folder)
         lay.addWidget(folder)
@@ -337,6 +339,9 @@ class StudyPage(ScrollPage):
         if not self.pid.text().strip():
             self.results.setText("Enter a participant ID first.")
             return
+        if not self.consent.isChecked():
+            self.results.setText("Tick the consent box before starting a task.")
+            return
         if self._mode() == "gesture" and self.worker is None:
             self.results.setText("Start the camera first (gesture condition).")
             return
@@ -346,6 +351,7 @@ class StudyPage(ScrollPage):
         self.running = True
         self.pid.setEnabled(False)
         self.condition.setEnabled(False)
+        self.consent.setEnabled(False)
         self.sus_card.hide()
         self.start_btn.hide()
         self.skip_btn.show()
@@ -388,7 +394,7 @@ class StudyPage(ScrollPage):
         else:
             self.sus_card.show()
             self.task_title.setText("All tasks finished")
-            self.task_text.setText("Now ask the participant to fill in the questionnaire below.")
+            self.task_text.setText("Fill in the questionnaire below.")
 
     def _save_sus(self):
         answers = [g.checkedId() for g in self.sus_groups]
@@ -413,6 +419,7 @@ class StudyPage(ScrollPage):
         self.task_index = -1
         self.pid.setEnabled(True)
         self.condition.setEnabled(True)
+        self.consent.setEnabled(True)
         self.start_btn.show()
         self._show_task_text()
         self.sus_btn.setText("Save answers")
@@ -421,7 +428,7 @@ class StudyPage(ScrollPage):
         DIR.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(DIR)))
 
-    # ---- camera ----------------------------------------------------------------------------------------------
+    # ---- camera 
     def _toggle_camera(self):
         if self.worker is not None:
             self._stop_camera()
