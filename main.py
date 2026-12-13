@@ -188,6 +188,7 @@ class MainWindow(QMainWindow):
 def main():
     fmt = QSurfaceFormat()
     fmt.setDepthBufferSize(24)
+    fmt.setStencilBufferSize(8)
     fmt.setSamples(4)
     QSurfaceFormat.setDefaultFormat(fmt)
     app = QApplication(sys.argv)

@@ -29,6 +29,12 @@ from ui import sound
 
 ROT_SNAP = 15.0
 DARK_BRIGHTNESS = 55
+LAMP = (1.0, 6.0, 1.5)            # the fixed main light (x, height, z)
+SHADOW_Y = 0.028                  # just above the floor and the rug
+SHADOW_REACH = 0.13               # shadow length grows by this much per unit of distance from the lamp
+SHADOW_MAX = 0.60                 # longest shadow = this x the height of the furniture
+SHADOW_ALPHA = 0.080              # darkness of one layer (higher = darker shadows)
+SHADOW_SOFT = 0.05                # blur at the tip of the shadow
 
 # Toolbar buttons, in four visual groups: editing | furniture | view | project.
 TOOLBAR = [("undo", "Undo"), ("redo", "Redo"), ("delete", "Delete"), ("add", "Add"), ("color", "Colour"),
@@ -1103,22 +1109,51 @@ class RoomView(QOpenGLWidget):
         self._textured_quad("fabric", ((-1.7, 0.025, 1.7), (1.7, 0.025, 1.7), (1.7, 0.025, -0.5),
                                        (-1.7, 0.025, -0.5)), (0, 1, 0), (0.50, 0.45, 0.69), (4, 2.5))
 
-    def _draw_shadow(self, item):
-        """Soft contact shadow: two translucent dark quads on the floor under the item."""
-        hx, _h, hz = half_extents(item.kind)
-        glPushMatrix()
-        glTranslatef(item.x + 0.10 * item.scale, 0.032, item.z + 0.08 * item.scale)
-        glRotatef(item.rotation, 0, 1, 0)
-        for grow, alpha in ((1.18, 0.14), (1.04, 0.18)):
-            sx, sz = hx * item.scale * grow, hz * item.scale * grow
-            glColor4f(0, 0, 0, alpha)
-            glBegin(GL_QUADS)
-            glVertex3f(-sx, 0, -sz)
-            glVertex3f(-sx, 0, sz)
-            glVertex3f(sx, 0, sz)
-            glVertex3f(sx, 0, -sz)
-            glEnd()
-        glPopMatrix()
+    def _draw_shadows(self):
+        """Soft shadows that follow each piece: they point away from the lamp, are short close to it and
+        longer far from it (never more than SHADOW_MAX x height). Five faint, slightly shifted layers
+        give a soft edge at the tip."""
+        glDisable(GL_LIGHTING)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        glDepthMask(GL_FALSE)
+        walls = ((1, 0, 0, 4.0), (-1, 0, 0, 4.0), (0, 0, 1, 3.0), (0, 0, -1, 3.0))
+        for i, plane in enumerate(walls):                      # keep shadows on the floor
+            glClipPlane(GL_CLIP_PLANE0 + i, plane)
+            glEnable(GL_CLIP_PLANE0 + i)
+        glEnable(GL_STENCIL_TEST)
+        glStencilFunc(GL_EQUAL, 0, 0xFF)
+        glStencilOp(GL_KEEP, GL_KEEP, GL_INCR)
+        glColor4f(0, 0, 0, SHADOW_ALPHA)
+
+        for soft_x, soft_z in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
+            glClear(GL_STENCIL_BUFFER_BIT)                     # each layer darkens a pixel only once
+            for item in self.scene.items:
+                dx, dz = item.x - LAMP[0], item.z - LAMP[2]
+                dist = math.hypot(dx, dz)
+                reach = min(SHADOW_MAX, dist * SHADOW_REACH) / max(dist, 1e-6)
+                sx, sz = dx * reach + soft_x * SHADOW_SOFT, dz * reach + soft_z * SHADOW_SOFT
+                glPushMatrix()
+                # flatten onto the floor: a point at height y slides by (sx*y, sz*y)
+                glMultMatrixf((1, 0, 0, 0,  sx, 0, sz, 0,  0, 0, 1, 0,  0, SHADOW_Y, 0, 1))
+                glTranslatef(item.x, 0, item.z)
+                glRotatef(item.rotation, 0, 1, 0)
+                glScalef(item.scale, item.scale, item.scale)
+                for part in CATALOG[item.kind]["parts"]:
+                    cx, cy, cz, w, h, d = part[:6]
+                    glPushMatrix()
+                    glTranslatef(cx, cy, cz)
+                    glScalef(w, h, d)
+                    glCallList(self._cube)
+                    glPopMatrix()
+                glPopMatrix()
+
+        for i in range(len(walls)):
+            glDisable(GL_CLIP_PLANE0 + i)
+        glDisable(GL_STENCIL_TEST)
+        glDepthMask(GL_TRUE)
+        glDisable(GL_BLEND)
+        glEnable(GL_LIGHTING)
 
     def _draw_item(self, item):
         glPushMatrix()
@@ -1155,24 +1190,16 @@ class RoomView(QOpenGLWidget):
         glPopMatrix()
 
     def paintGL(self):
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)
         glMatrixMode(GL_PROJECTION)
         glLoadIdentity()
         gluPerspective(FOV, self.width() / max(1, self.height()), 0.1, 100)
         glMatrixMode(GL_MODELVIEW)
         glLoadIdentity()
         gluLookAt(*self.eye(), *CAMERA_TARGET, 0, 1, 0)
-        glLightfv(GL_LIGHT0, GL_POSITION, (3, 7, 5, 1))
+        glLightfv(GL_LIGHT0, GL_POSITION, (*LAMP, 1))
         glLightfv(GL_LIGHT1, GL_POSITION, (-4, 4, 3, 1))
         self._draw_room()
-        glDisable(GL_LIGHTING)                                 # shadows: blended, no depth writes
-        glEnable(GL_BLEND)
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-        glDepthMask(GL_FALSE)
-        for item in self.scene.items:
-            self._draw_shadow(item)
-        glDepthMask(GL_TRUE)
-        glDisable(GL_BLEND)
-        glEnable(GL_LIGHTING)
+        self._draw_shadows()
         for item in self.scene.items:
             self._draw_item(item)
