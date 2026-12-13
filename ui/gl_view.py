@@ -23,6 +23,7 @@ from core.picking import (CAMERA_TARGET, DEFAULT_DIST, DEFAULT_PITCH, DEFAULT_YA
                           YAW_LIMIT, orbit_eye, ray_item_distance, ray_plane_y, screen_ray)
 from core.scene import ROOM_X, ROOM_Z, Scene
 from core.settings import settings
+from ui.textures import load_textures
 from tracking.adaptive import Adaptation, Assistant
 from ui import sound
 
@@ -428,6 +429,7 @@ class RoomView(QOpenGLWidget):
         self._pre, self._recorded = None, False
         self._last_mode = "idle"
         self._cube = None
+        self._tex = {}
         self.assist = Assistant(settings, profile)      # the adaptive layer (tracking/adaptive.py)
         self._pending_ad, self._pending_action = None, None
         self._g_rot_total, self._g_nosel = 0.0, False
@@ -1041,6 +1043,7 @@ class RoomView(QOpenGLWidget):
         glLightfv(GL_LIGHT1, GL_AMBIENT, (0, 0, 0, 1))
         glLightfv(GL_LIGHT1, GL_DIFFUSE, (0.20, 0.23, 0.32, 1))    # cool fill light from the other side
         self._cube = self._build_cube()
+        self._tex = load_textures()
 
     @staticmethod
     def _build_cube():
@@ -1070,16 +1073,35 @@ class RoomView(QOpenGLWidget):
         glCallList(self._cube)
         glPopMatrix()
 
+    def _textured_quad(self, name, corners, normal, color, repeat):
+        """One flat surface with a repeating texture. corners go round the quad; repeat = (across, up)."""
+        glBindTexture(GL_TEXTURE_2D, self._tex[name])
+        glEnable(GL_TEXTURE_2D)
+        glColor3f(*color)
+        glNormal3f(*normal)
+        glBegin(GL_QUADS)
+        for (u, v), corner in zip(((0, 0), (1, 0), (1, 1), (0, 1)), corners):
+            glTexCoord2f(u * repeat[0], v * repeat[1])
+            glVertex3f(*corner)
+        glEnd()
+        glDisable(GL_TEXTURE_2D)
+
     def _draw_room(self):
-        for i in range(10):                                   # wooden floor planks
-            shade = 0.62 if i % 2 == 0 else 0.57
-            self._box(-3.6 + i * 0.8, -0.02, 0, 0.8, 0.04, 6.0, (shade, shade * 0.68, shade * 0.42))
-        self._box(0, 1.5, -3.05, 8.2, 3.0, 0.1, (0.84, 0.81, 0.76))
-        self._box(-4.05, 1.5, 0, 0.1, 3.0, 6.1, (0.80, 0.77, 0.72))
+        self._box(0, -0.03, 0, 8.0, 0.04, 6.0, (0.45, 0.31, 0.19))          # floor slab (top at y = -0.01)
+        self._textured_quad("wood", ((-4, 0, 3), (4, 0, 3), (4, 0, -3), (-4, 0, -3)), (0, 1, 0),
+                            (0.68, 0.47, 0.29), (2, 1.5))
+        self._box(0, 1.5, -3.05, 8.2, 3.0, 0.1, (0.84, 0.81, 0.76))         # back wall
+        self._textured_quad("plaster", ((-4, 0, -2.999), (4, 0, -2.999), (4, 3, -2.999), (-4, 3, -2.999)),
+                            (0, 0, 1), (0.87, 0.84, 0.79), (4, 1.5))
+        self._box(-4.05, 1.5, 0, 0.1, 3.0, 6.1, (0.80, 0.77, 0.72))         # left wall
+        self._textured_quad("plaster", ((-3.999, 0, 3), (-3.999, 0, -3), (-3.999, 3, -3), (-3.999, 3, 3)),
+                            (1, 0, 0), (0.83, 0.80, 0.75), (3, 1.5))
         self._box(0, 0.06, -2.97, 8.0, 0.12, 0.06, (0.95, 0.94, 0.92))
         self._box(-3.97, 0.06, 0, 0.06, 0.12, 6.0, (0.95, 0.94, 0.92))
         self._box(-1.6, 1.75, -2.98, 1.7, 1.2, 0.05, (0.75, 0.87, 0.98))   # window
         self._box(0, 0.012, 0.6, 3.4, 0.024, 2.2, (0.45, 0.40, 0.62))       # rug
+        self._textured_quad("fabric", ((-1.7, 0.025, 1.7), (1.7, 0.025, 1.7), (1.7, 0.025, -0.5),
+                                       (-1.7, 0.025, -0.5)), (0, 1, 0), (0.50, 0.45, 0.69), (4, 2.5))
 
     def _draw_shadow(self, item):
         """Soft contact shadow: two translucent dark quads on the floor under the item."""
