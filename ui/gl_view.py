@@ -1,10 +1,3 @@
-"""3D room view (Qt OpenGL widget). Mouse, keyboard and hand gestures drive the same methods.
-
-HCI features built in:
-  * on-screen status chips + hand cursor + fist-hold progress ring (visibility of system status)
-  * undo / redo for every edit (error recovery)          * snap to grid / 15 degree steps (precision)
-  * gesture-operable toolbar (pinch a button)             * orbit / zoom camera and reset view
-  * soft shadows and balanced lighting (so depth and objects are easy to read)"""
 import math
 import time
 
@@ -35,6 +28,7 @@ SHADOW_REACH = 0.13               # shadow length grows by this much per unit of
 SHADOW_MAX = 0.60                 # longest shadow = this x the height of the furniture
 SHADOW_ALPHA = 0.080              # darkness of one layer (higher = darker shadows)
 SHADOW_SOFT = 0.05                # blur at the tip of the shadow
+ASSIST_PIXELS = 45                # hand pinch this close to a piece still grabs it (0 = off)
 
 # Toolbar buttons, in four visual groups: editing | furniture | view | project.
 TOOLBAR = [("undo", "Undo"), ("redo", "Redo"), ("delete", "Delete"), ("add", "Add"), ("color", "Colour"),
@@ -626,8 +620,22 @@ class RoomView(QOpenGLWidget):
                 best, best_t = it, t
         return best
 
-    def begin_drag(self, ndc, deselect_on_empty=False):
+    def pick_near(self, ndc):
+        """Target assistance: if nothing is exactly under the hand, look in small rings around it."""
         item = self.pick(ndc)
+        if item is not None:
+            return item
+        for radius in (ASSIST_PIXELS / 3, ASSIST_PIXELS * 2 / 3, ASSIST_PIXELS):   # nearest ring first
+            for step in range(8):
+                a = step * math.pi / 4
+                item = self.pick((ndc[0] + 2 * radius * math.cos(a) / max(1, self.width()),
+                                  ndc[1] + 2 * radius * math.sin(a) / max(1, self.height())))
+                if item is not None:
+                    return item
+        return None
+
+    def begin_drag(self, ndc, deselect_on_empty=False, assist=False):
+        item = self.pick_near(ndc) if assist else self.pick(ndc)
         if item is None:
             self._drag = None
             if deselect_on_empty:
@@ -936,8 +944,9 @@ class RoomView(QOpenGLWidget):
             return f"Resizing {name}  ·  {it.scale:.2f}×" if it else "Select a piece first, then pinch with both hands"
         return ""
 
-    def _update_hover(self, ndc):
-        item = self.pick(ndc) if ndc is not None else None
+    def _update_hover(self, ndc, assist=False):
+        pick = self.pick_near if assist else self.pick
+        item = pick(ndc) if ndc is not None else None
         if item is not self.hover_item:
             self.hover_item = item
             self.overlay.hover_label = CATALOG[item.kind]["label"].lower() if item else ""
@@ -955,7 +964,7 @@ class RoomView(QOpenGLWidget):
         self.overlay.set_gesture(gf, pos)
         over_button = pos is not None and self.overlay.button_at(pos) is not None
         self._update_hover(self._ndc(pos) if (pos is not None and gf.mode == "idle" and not over_button
-                                              and not gf.paused) else None)
+                                              and not gf.paused) else None, assist=True)
         self._assist(self.assist.observe(gf))
         self._in_gesture = {"pinch": "move", "rotate": "rotate", "resize": "resize"}.get(gf.mode)
         self.overlay.hint = self.assist.hint(gf.state, self.selected is not None, self._drag is not None) or ""
@@ -993,7 +1002,7 @@ class RoomView(QOpenGLWidget):
                     self._assist_event("button")
                     self.trigger(key)                      # pinching a toolbar button presses it
                 else:
-                    self._assist_event("grab" if self.begin_drag(self._ndc(pos)) else "miss")
+                    self._assist_event("grab" if self.begin_drag(self._ndc(pos), assist=True) else "miss")
             else:
                 self.drag_to(self._ndc(pos))
 
