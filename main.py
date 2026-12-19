@@ -20,6 +20,7 @@ from ui.navigation import NAV_ITEMS, Sidebar
 from ui.pages import MyProjectsPage
 from ui.settings_page import SettingsPage
 from ui.study import StudyPage
+from ui.study_results import StudyResultsPage
 from ui.templates_page import TemplatesPage
 from ui.welcome import WelcomePage
 from ui.room_selection import RoomSelectionPage
@@ -27,7 +28,7 @@ from ui.workspace import WorkspacePage
 
 
 PAGE_TITLES = {"welcome": "Welcome", "dashboard": "Dashboard", "projects": "My Projects", "templates": "Room Templates",
-               "furniture": "Furniture Library", "tutorial": "Gesture Tutorial", "study": "Usability Study",
+               "furniture": "Furniture Library", "tutorial": "Gesture Tutorial", "study": "Usability Study", "results": "Study Results",
                "settings": "Settings", "room_selection": "Choose a Room", "workspace": "3D Workspace"}
 
 
@@ -66,6 +67,7 @@ class MainWindow(QMainWindow):
             "furniture": library,
             "tutorial": GestureTutorialPage(),
             "study": StudyPage(),
+            "results": StudyResultsPage(),
             "settings": SettingsPage(),
         }
         for page in self.pages.values():

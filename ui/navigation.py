@@ -15,6 +15,7 @@ NAV_ITEMS = [
     ("furniture", "Furniture Library", "armchair"),
     ("tutorial", "Gesture Tutorial", "hand"),
     ("study", "Usability Study", "chart"),
+    ("results", "Study Results", "chart"),
     ("settings", "Settings", "settings"),
 ]
 
