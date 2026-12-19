@@ -1,3 +1,10 @@
+"""3D room view (Qt OpenGL widget). Mouse, keyboard and hand gestures drive the same methods.
+
+HCI features built in:
+  * on-screen status chips + hand cursor + fist-hold progress ring (visibility of system status)
+  * undo / redo for every edit (error recovery)          * snap to grid / 15 degree steps (precision)
+  * gesture-operable toolbar (pinch a button)             * orbit / zoom camera and reset view
+  * soft shadows and balanced lighting (so depth and objects are easy to read)"""
 import math
 import time
 
@@ -8,7 +15,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
 
-from core.collision import fits
+from core.collision import FLOOR_X, FLOOR_Z, _corners, fits, footprint
 from core.furniture_catalog import CATALOG, PALETTE, half_extents, tinted
 from core.history import History
 from core.profile import profile
@@ -28,13 +35,16 @@ SHADOW_REACH = 0.13               # shadow length grows by this much per unit of
 SHADOW_MAX = 0.60                 # longest shadow = this x the height of the furniture
 SHADOW_ALPHA = 0.080              # darkness of one layer (higher = darker shadows)
 SHADOW_SOFT = 0.05                # blur at the tip of the shadow
-ASSIST_PIXELS = 45                # hand pinch this close to a piece still grabs it (0 = off)
+ASSIST_PIXELS = 45                # target assistance: a pinch this close (in pixels) to a piece still grabs it
+STICKY_SECONDS = 0.30             # target assistance: a pinch that slips for less than this does not drop the piece
+MAGNET_WALL = 0.35                # target assistance: a piece this close to a wall is pulled flush against it
+REACH_SECONDS = 0.30              # target assistance: look this far ahead along the hand's movement
 
 # Toolbar buttons, in four visual groups: editing | furniture | view | project.
-TOOLBAR = [("undo", "Undo"), ("redo", "Redo"), ("delete", "Delete"), ("add", "Add"), ("color", "Colour"),
+TOOLBAR = [("undo", "Undo"), ("redo", "Redo"), ("delete", "Delete"), ("add", "Add"), ("color", "Colour"), ("assist", "Assist"),
            ("left", "◀ View"), ("right", "View ▶"), ("zoom_in", "Zoom +"), ("zoom_out", "Zoom −"),
            ("reset", "Reset"), ("save", "Save")]
-GROUP_OF = {"undo": 0, "redo": 0, "delete": 0, "add": 1, "color": 1, "left": 2, "right": 2, "zoom_in": 2,
+GROUP_OF = {"undo": 0, "redo": 0, "delete": 0, "add": 1, "color": 1, "assist": 1, "left": 2, "right": 2, "zoom_in": 2,
             "zoom_out": 2, "reset": 2, "save": 3}
 PRIMARY = {"add", "save"}          # the two actions most people come here for stand out
 GROUP_GAP = 16
@@ -65,6 +75,8 @@ class HudOverlay(QWidget):
         self.hover = None
         self._dwell_key, self._dwell_start, self._dwell_done = None, 0.0, False
         self._toast, self._toast_until = "", 0.0
+        self.assist_ring = 0         # radius (px) of the target-assistance ring around the hand cursor; 0 = assistance off
+        self.assisted = ""           # "" | "near" | "reach": how the highlighted piece was chosen
         self.hint = ""               # adaptive hint (only for gestures this person has not mastered yet)
         self.notice = None           # assistant card: {"title", "text", "buttons": [(key, label)], "until"}
 
@@ -251,6 +263,10 @@ class HudOverlay(QWidget):
         else:
             if gf.mode == "idle":
                 label = f"Ready - pinch to grab the {self.hover_label}" if self.hover_label else "Ready - pinch to grab"
+                if self.hover_label and self.assisted == "reach":
+                    label = f"Reaching for the {self.hover_label} - pinch to grab it"
+                elif self.hover_label and self.assisted == "near":
+                    label = f"Assist: {self.hover_label} is close - pinch to grab it"
             else:
                 label = self.detail or {"pinch": "Pinching", "rotate": "Rotating", "resize": "Resizing"}.get(gf.mode, gf.mode)
             out.append((label, "#4F8CFF" if gf.mode == "idle" else "#22C55E"))
@@ -296,8 +312,10 @@ class HudOverlay(QWidget):
         rects = self._toolbar_rects()
         p.setFont(QFont("Segoe UI", 9, QFont.DemiBold))
         for key, label in TOOLBAR:
+            if key == "assist":
+                label = "Assist on" if self.assist_ring else "Assist off"
             on = self.is_enabled(key)
-            self._draw_button(p, rects[key], label, on, key == self.hover and on, active=key == self.panel,
+            self._draw_button(p, rects[key], label, on, key == self.hover and on, active=key == self.panel or (key == "assist" and self.assist_ring > 0),
                               progress=prog if key == prog_key else 0.0, primary=key in PRIMARY,
                               danger=key == "delete")
 
@@ -379,6 +397,10 @@ class HudOverlay(QWidget):
                 p.setPen(QPen(QColor("#8B5CF6"), 4, Qt.SolidLine, Qt.RoundCap))
                 p.setBrush(Qt.NoBrush)
                 p.drawArc(QRectF(self.pos_.x() - 24, self.pos_.y() - 24, 48, 48), 90 * 16, int(-360 * 16 * prog))
+            if self.assist_ring and not self.pinched:             # the area where a pinch is helped
+                p.setPen(QPen(QColor(139, 92, 246, 150), 1.8, Qt.DotLine))
+                p.setBrush(Qt.NoBrush)
+                p.drawEllipse(self.pos_, self.assist_ring, self.assist_ring)
             over = bool(self.hover_label) and not self.pinched and self.hover is None
             p.setPen(QPen(QColor("#22C55E") if over else QColor("#4F8CFF"), 3.5 if over else 3))
             p.setBrush(QColor(139, 92, 246, 190) if self.pinched else (QColor(34, 197, 94, 60) if over else QColor(79, 140, 255, 40)))
@@ -439,6 +461,11 @@ class RoomView(QOpenGLWidget):
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMouseTracking(True)
         self.overlay = HudOverlay(self)
+        self.target_assist = True                       # the Assist button in the toolbar switches this
+        self.overlay.assist_ring = ASSIST_PIXELS
+        self._trail = []                                # recent hand positions, to see where the hand is heading
+        self._motion = None
+        self._sticky_until = 0.0                        # while > now, a released pinch may still resume the same piece
         self._edit_timer = QTimer(self)
         self._edit_timer.setSingleShot(True)
         self._edit_timer.timeout.connect(self._end_edit)
@@ -620,22 +647,35 @@ class RoomView(QOpenGLWidget):
                 best, best_t = it, t
         return best
 
-    def pick_near(self, ndc):
-        """Target assistance: if nothing is exactly under the hand, look in small rings around it."""
+    def pick_near(self, ndc, motion=None):
+        """Target assistance. Returns (piece, how) where how is "direct", "reach" or "near".
+        1. a piece exactly under the hand;  2. a piece the hand is heading towards (direction and speed);
+        3. the closest piece within ASSIST_PIXELS of the hand."""
         item = self.pick(ndc)
         if item is not None:
-            return item
+            return item, "direct"
+        w, h = max(1, self.width()), max(1, self.height())
+        if motion is not None:
+            speed = math.hypot(*motion)
+            if speed > 120:                                          # moving on purpose, not resting
+                ahead = min(ASSIST_PIXELS * 4, speed * REACH_SECONDS)
+                ux, uy = motion[0] / speed, motion[1] / speed
+                for f in (0.25, 0.5, 0.75, 1.0):
+                    item = self.pick((ndc[0] + 2 * ux * ahead * f / w, ndc[1] - 2 * uy * ahead * f / h))
+                    if item is not None:
+                        return item, "reach"
         for radius in (ASSIST_PIXELS / 3, ASSIST_PIXELS * 2 / 3, ASSIST_PIXELS):   # nearest ring first
             for step in range(8):
                 a = step * math.pi / 4
-                item = self.pick((ndc[0] + 2 * radius * math.cos(a) / max(1, self.width()),
-                                  ndc[1] + 2 * radius * math.sin(a) / max(1, self.height())))
+                item = self.pick((ndc[0] + 2 * radius * math.cos(a) / w, ndc[1] + 2 * radius * math.sin(a) / h))
                 if item is not None:
-                    return item
-        return None
+                    return item, "near"
+        return None, ""
 
     def begin_drag(self, ndc, deselect_on_empty=False, assist=False):
-        item = self.pick_near(ndc) if assist else self.pick(ndc)
+        item = self.pick(ndc)
+        if assist and item is None:
+            item = self.hover_item if self.hover_item is not None else self.pick_near(ndc, self._motion)[0]
         if item is None:
             self._drag = None
             if deselect_on_empty:
@@ -660,6 +700,8 @@ class RoomView(QOpenGLWidget):
             g = settings.grid_size
             x, z = round(x / g) * g, round(z / g) * g
         x, z = _clamp(x, -ROOM_X, ROOM_X), _clamp(z, -ROOM_Z, ROOM_Z)
+        if self.target_assist:
+            x, z = self._wall_magnet(item, x, z)
         if (x, z) == (item.x, item.z):
             return
         if settings.avoid_overlap and self._fits(item):          # legacy overlaps may move freely
@@ -676,7 +718,20 @@ class RoomView(QOpenGLWidget):
         self.scene_changed.emit()
         self.update()
 
+    def _wall_magnet(self, item, x, z):
+        """Target assistance (magnet): if the piece is almost touching a wall, pull it flush against it."""
+        corners = _corners(footprint(item.kind, x, z, item.rotation, item.scale))
+        out = [x, z]
+        for axis, limit in ((0, FLOOR_X), (1, FLOOR_Z)):
+            hi, lo = max(c[axis] for c in corners), min(c[axis] for c in corners)
+            if 0.03 < limit - hi < MAGNET_WALL:
+                out[axis] += limit - hi - 0.03
+            elif 0.03 < limit + lo < MAGNET_WALL:
+                out[axis] -= limit + lo - 0.03
+        return out[0], out[1]
+
     def end_drag(self):
+        self._sticky_until = 0.0
         if self._drag:
             self._end_edit()
             if self._drag_moved:                         # subtle confirmation that the piece was put down
@@ -790,6 +845,8 @@ class RoomView(QOpenGLWidget):
             self._toggle_panel(key)
         elif key == "save":
             self.save_requested.emit()
+        elif key == "assist":
+            self.toggle_assist()
         else:
             {"undo": self.undo, "redo": self.redo, "delete": self.delete_selected,
              "left": lambda: self.orbit(-12), "right": lambda: self.orbit(12),
@@ -945,8 +1002,16 @@ class RoomView(QOpenGLWidget):
         return ""
 
     def _update_hover(self, ndc, assist=False):
-        pick = self.pick_near if assist else self.pick
-        item = pick(ndc) if ndc is not None else None
+        how = ""
+        if ndc is None:
+            item = None
+        elif assist:
+            item, how = self.pick_near(ndc, self._motion)
+        else:
+            item = self.pick(ndc)
+        if how != self.overlay.assisted:
+            self.overlay.assisted = how if how != "direct" else ""
+            self.overlay.update()
         if item is not self.hover_item:
             self.hover_item = item
             self.overlay.hover_label = CATALOG[item.kind]["label"].lower() if item else ""
@@ -954,6 +1019,26 @@ class RoomView(QOpenGLWidget):
             self.update()
 
     # ---- hand gestures ------------------------------------------------------------------------
+    def _track_motion(self, pos):
+        """Hand velocity in pixels per second over the last quarter of a second (None when unknown)."""
+        now = time.monotonic()
+        self._trail = [(t, p) for t, p in self._trail if now - t < 0.25]
+        if pos is None:
+            self._trail, self._motion = [], None
+            return
+        self._trail.append((now, pos))
+        t0, p0 = self._trail[0]
+        dt = now - t0
+        self._motion = ((pos.x() - p0.x()) / dt, (pos.y() - p0.y()) / dt) if dt > 0.05 else None
+
+    def toggle_assist(self):
+        self.target_assist = not self.target_assist
+        self.overlay.assist_ring = ASSIST_PIXELS if self.target_assist else 0
+        self.overlay.assisted = ""
+        self.overlay.toast("Assistance on - the piece you reach for is easier to grab" if self.target_assist
+                           else "Assistance off - pinch exactly on the piece", 2600)
+        self.overlay.update()
+
     def apply_gesture(self, gf):
         m = settings.cursor_margin
         pos = None
@@ -962,9 +1047,10 @@ class RoomView(QOpenGLWidget):
             uy = _clamp((gf.cursor[1] - m) / (1 - 2 * m), 0, 1)
             pos = QPointF(ux * self.width(), uy * self.height())
         self.overlay.set_gesture(gf, pos)
+        self._track_motion(pos)
         over_button = pos is not None and self.overlay.button_at(pos) is not None
         self._update_hover(self._ndc(pos) if (pos is not None and gf.mode == "idle" and not over_button
-                                              and not gf.paused) else None, assist=True)
+                                              and not gf.paused) else None, assist=self.target_assist)
         self._assist(self.assist.observe(gf))
         self._in_gesture = {"pinch": "move", "rotate": "rotate", "resize": "resize"}.get(gf.mode)
         self.overlay.hint = self.assist.hint(gf.state, self.selected is not None, self._drag is not None) or ""
@@ -978,7 +1064,13 @@ class RoomView(QOpenGLWidget):
             self._last_mode = "paused"
             return
 
-        if gf.pinch_ended or gf.resize_started:
+        if self._sticky_until and time.monotonic() > self._sticky_until:     # the slip lasted too long: let go
+            if self._drag is not None:
+                self._assist_event("move_done", moved=self._drag_moved)
+            self.end_drag()
+        if gf.pinch_ended and not gf.resize_started and self.target_assist and self._drag is not None:
+            self._sticky_until = time.monotonic() + STICKY_SECONDS            # sticky grab: keep holding for a moment
+        elif gf.pinch_ended or gf.resize_started:
             if self._drag is not None:
                 self._assist_event("move_done", moved=self._drag_moved)
             self.end_drag()
@@ -1001,8 +1093,14 @@ class RoomView(QOpenGLWidget):
                 if key:
                     self._assist_event("button")
                     self.trigger(key)                      # pinching a toolbar button presses it
+                elif self._sticky_until and self._drag is not None and self.pick_near(self._ndc(pos))[0] is self._drag[0]:
+                    hit = ray_plane_y(*self._ray(self._ndc(pos)))       # the same piece again: carry on holding it
+                    item = self._drag[0]
+                    self._sticky_until = 0.0
+                    if hit is not None:
+                        self._drag = (item, item.x - hit[0], item.z - hit[2])
                 else:
-                    self._assist_event("grab" if self.begin_drag(self._ndc(pos), assist=True) else "miss")
+                    self._assist_event("grab" if self.begin_drag(self._ndc(pos), assist=self.target_assist) else "miss")
             else:
                 self.drag_to(self._ndc(pos))
 

@@ -4,10 +4,12 @@ Each participant does four timed tasks (move / rotate / resize / combined) on a 
 hand gestures and once with the mouse. Completion time and errors are logged to study_logs/tasks.csv and the
 System Usability Scale (SUS) answers to study_logs/sus.csv - ready for the evaluation chapter of the report."""
 import math
+import tempfile
 import time
+from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QPainter, QPen, QPixmap, QPolygonF, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QRadioButton, QVBoxLayout, QWidget)
 
@@ -29,7 +31,24 @@ TASKS = [
     ("Combined", {"pos", "rot", "scale"}, (0.25, 0.62, 45.0, 0.7), "Move, rotate and resize to match the outline."),
 ]
 DWELL = 0.7                   # seconds the square must stay on target
+STICKY = 0.35                 # assistance: a pinch that slips for less than this many seconds is forgiven
+MAGNET_ZONE = 0.16            # assistance: the magnet starts this close to the target (fraction of the pad size)
+MAGNET_PULL = 0.07            # how strongly it pulls on each 40 ms step
 ASSIST_GRAB = 2.2             # with assistance on, the grab area around the square is this much bigger
+
+
+def _tick_icon():
+    """A small green tick (PNG in the temp folder) for the checked state of check boxes and radio buttons."""
+    path = Path(tempfile.gettempdir()) / "gestura_tick.png"
+    pm = QPixmap(16, 16)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor(GREEN), 2.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.drawPolyline(QPolygonF([QPointF(3, 8.5), QPointF(6.7, 12), QPointF(13, 4.2)]))
+    p.end()
+    pm.save(str(path))
+    return path.as_posix()
 
 
 class StudyPad(PracticePad):
@@ -45,6 +64,8 @@ class StudyPad(PracticePad):
         self._match_since = None
         self._was_grabbing = False
         self.assist = False                  # target assistance (easier grabbing)
+        self._release_at = None              # sticky grab: when the pinch was released (None = holding / settled)
+        self._rotating, self._last_wheel = False, 0.0
         self._hover = None                   # mouse position inside the pad (0..1), for the assistance ring
         self.setMouseTracking(True)
         self.timer = QTimer(self)
@@ -78,14 +99,42 @@ class StudyPad(PracticePad):
         self.reset()
         self.target, self.need = target, need
         self._match_since, self._was_grabbing = None, False
+        self._release_at = None
 
     def stop_task(self):
         self.target, self._match_since = None, None
         self.update()
 
+    def _magnet(self):
+        """Assistance (magnet): close to the target, the square is gently pulled the rest of the way."""
+        w, h = self._area()
+        tx, ty, ta, ts = self.target
+        if "pos" in self.need and self._grab is not None:
+            dx, dy = tx - self.center[0], ty - self.center[1]
+            if 0.06 * min(w, h) < math.hypot(dx * w, dy * h) < MAGNET_ZONE * min(w, h):
+                self._grab = (self._grab[0] + dx * MAGNET_PULL, self._grab[1] + dy * MAGNET_PULL)
+                self.center = (self.center[0] + dx * MAGNET_PULL, self.center[1] + dy * MAGNET_PULL)
+        if "rot" in self.need and (self._rot_last is not None or self._rotating):
+            diff = (ta - self.angle + 180) % 360 - 180
+            if 10 < abs(diff) < 30:
+                self.angle = (self.angle + diff * MAGNET_PULL) % 360
+        if "scale" in self.need and (self._resize_base is not None or time.monotonic() - self._last_wheel < 0.5):
+            rel = ts / self.factor - 1
+            if 0.12 < abs(rel) < 0.35:
+                m = 1 + rel * MAGNET_PULL
+                if self._resize_base is not None:
+                    self._resize_base *= m
+                self.factor = _clamp(self.factor * m, 0.5, 2.5)
+
     def _tick(self):
         if self.target is None:
             return
+        if self.assist:
+            self._magnet()
+        if self._release_at is not None and time.monotonic() - self._release_at > STICKY:
+            self._release_at = None                        # the slip lasted too long: it counts as letting go
+            if not self.matches():
+                self.error_made.emit()
         if self.matches():
             self._match_since = self._match_since or time.monotonic()
             if time.monotonic() - self._match_since >= DWELL:
@@ -97,8 +146,13 @@ class StudyPad(PracticePad):
 
     def _after_input(self):
         grabbing = self._grab is not None
+        if grabbing:
+            self._release_at = None
         if self._was_grabbing and not grabbing and self.target is not None and not self.matches():
-            self.error_made.emit()                     # let go of the square before reaching the target
+            if self.assist and self.input_mode == "gesture":
+                self._release_at = time.monotonic()    # sticky grab: wait a moment before calling it a mistake
+            else:
+                self.error_made.emit()                 # let go of the square before reaching the target
         self._was_grabbing = grabbing
 
     # ---- input -----------------------------------------------------------------------------
@@ -106,6 +160,7 @@ class StudyPad(PracticePad):
         if self.input_mode != "gesture":
             return
         super().apply_gesture(gf)
+        self._rotating = gf.mode == "rotate"
         if gf.resize_started:
             self._was_grabbing = False       # switching to two-hand resize is not a mistake
         self._after_input()
@@ -150,6 +205,7 @@ class StudyPad(PracticePad):
 
     def wheelEvent(self, e):
         if self.input_mode == "mouse" and self.target is not None:
+            self._last_wheel = time.monotonic()
             self.factor = _clamp(self.factor * (1 + e.angleDelta().y() * 0.001), 0.5, 2.5)
             self.update()
 
@@ -171,6 +227,15 @@ class StudyPad(PracticePad):
             p.setPen(QPen(QColor(GREEN) if inside else QColor(139, 92, 246, 170), 2.2, Qt.SolidLine if inside else Qt.DotLine))
             p.setBrush(QColor(52, 211, 153, 28) if inside else Qt.NoBrush)
             p.drawEllipse(QPointF(self.center[0] * w, self.center[1] * h), r, r)
+            if inside:                                       # nearest-piece highlight: the square glows when it is the one you would grab
+                p.save()
+                p.translate(self.center[0] * w, self.center[1] * h)
+                p.rotate(self.angle)
+                g = min(w, h) * 0.14 * self.factor * 1.18
+                p.setPen(QPen(QColor(GREEN), 3))
+                p.setBrush(Qt.NoBrush)
+                p.drawRoundedRect(QRectF(-g, -g, g * 2, g * 2), 16, 16)
+                p.restore()
         p.translate(tx * w, ty * h)
         p.rotate(ta)
         hit = self._match_since is not None
@@ -257,8 +322,8 @@ class StudyPage(ScrollPage):
         lay.addWidget(self.assist_box)
         self.consent = QCheckBox("I agree to take part")
         self.consent.setStyleSheet("QCheckBox{color:#F1F5F9;spacing:8px;}"
-                                   "QCheckBox::indicator{width:18px;height:18px;border-radius:5px;border:2px solid #6B7BA8;background:#0E1428;}"
-                                   "QCheckBox::indicator:checked{background:#4F8CFF;border:2px solid #E2E8F0;}")
+                                   "QCheckBox::indicator{width:20px;height:20px;border-radius:5px;border:2px solid #6B7BA8;background:#0E1428;}"
+                                   f"QCheckBox::indicator:checked{{border:2px solid {GREEN};image:url(\"{_tick_icon()}\");}}")
         note = make_label("Your results are saved on this computer under an ID, not your name. "
                           "Camera video is not recorded. You can stop at any time.", 12, 400, MUTED, True)
         self.pid.textChanged.connect(lambda _t: self.consent.setChecked(False))   # new person, new consent
@@ -325,11 +390,11 @@ class StudyPage(ScrollPage):
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(8)
+        tick = _tick_icon()
         style = ("QRadioButton{color:#CBD5E1;spacing:6px;}"
-                 "QRadioButton::indicator{width:16px;height:16px;border-radius:10px;border:2px solid #6B7BA8;background:#0E1428;}"
+                 "QRadioButton::indicator{width:20px;height:20px;border-radius:11px;border:2px solid #6B7BA8;background:#0E1428;}"
                  "QRadioButton::indicator:hover{border-color:#8FB4FF;}"
-                 "QRadioButton::indicator:checked{border:2px solid #4F8CFF;background:qradialgradient("
-                 "cx:0.5,cy:0.5,radius:0.5,fx:0.5,fy:0.5,stop:0 #4F8CFF,stop:0.55 #4F8CFF,stop:0.65 #0E1428,stop:1 #0E1428);}")
+                 f"QRadioButton::indicator:checked{{border:2px solid {GREEN};image:url(\"{tick}\");}}")
         for i, q in enumerate(SUS_QUESTIONS):
             grid.addWidget(make_label(f"{i + 1}. {q}", 12, 400, "#E2E8F0", True), i, 0)
             group = QButtonGroup(self)
