@@ -10,7 +10,7 @@ from statistics import mean, stdev
 
 from PySide6.QtCore import QRectF, Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPen
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QHeaderView, QLineEdit, QTableWidget,
+from PySide6.QtWidgets import (QComboBox, QPushButton, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QTableWidget,
                                QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from core.study_log import DIR
@@ -40,6 +40,25 @@ def read_csv(path):
         r.setdefault("assist", "off")          # files written before the assistance option existed
         r["assist"] = r["assist"] or "off"
     return rows
+
+
+def delete_participant(participant, folder=DIR):
+    """Remove every row of one participant from tasks.csv and sus.csv (the header stays). Returns rows removed."""
+    removed = 0
+    for name in ("tasks.csv", "sus.csv"):
+        path = Path(folder) / name
+        if not path.exists():
+            continue
+        with path.open(newline="", encoding="utf-8") as fh:
+            reader = csv.DictReader(fh)
+            head, rows = reader.fieldnames, list(reader)
+        keep = [r for r in rows if r["participant"] != participant]
+        removed += len(rows) - len(keep)
+        with path.open("w", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=head)
+            w.writeheader()
+            w.writerows(keep)
+    return removed
 
 
 def last_attempts(rows, keys):
@@ -298,6 +317,32 @@ class StudyResultsPage(ScrollPage):
             b.clicked.connect(slot)
             buttons.addWidget(b)
         cl.addLayout(buttons)
+        manage = QPushButton("Manage data")                      # small and quiet; the delete row opens from here
+        manage.setCursor(Qt.PointingHandCursor)
+        manage.setFlat(True)
+        manage.setStyleSheet("QPushButton{color:#64748B;font-size:12px;border:none;text-align:left;padding:2px 0;}"
+                             "QPushButton:hover{color:#A8B5C9;}")
+        cl.addWidget(manage, 0, Qt.AlignLeft)
+        self.delete_box = QWidget()
+        delete_row = QHBoxLayout(self.delete_box)
+        delete_row.setContentsMargins(0, 0, 0, 0)
+        delete_row.setSpacing(8)
+        delete_row.addWidget(make_label("Remove one participant (test session or withdrawn consent):", 12, 400, MUTED))
+        self.who = QComboBox()
+        self.who.setMinimumWidth(110)
+        self.who.setStyleSheet("QComboBox{background:#0E1428;border:1px solid #25304F;border-radius:6px;padding:3px 8px;"
+                               "color:#CBD5E1;font-size:12px;}QComboBox QAbstractItemView{background:#0E1428;color:#F1F5F9;}")
+        delete_row.addWidget(self.who)
+        delete_btn = QPushButton("Remove")
+        delete_btn.setCursor(Qt.PointingHandCursor)
+        delete_btn.setStyleSheet("QPushButton{color:#94A3B8;font-size:12px;border:1px solid #25304F;border-radius:6px;"
+                                 "padding:4px 12px;background:transparent;}QPushButton:hover{color:#F1F5F9;border-color:#5B6B99;}")
+        delete_btn.clicked.connect(self._delete_participant)
+        delete_row.addWidget(delete_btn)
+        delete_row.addStretch(1)
+        self.delete_box.hide()
+        manage.clicked.connect(lambda: self.delete_box.setVisible(not self.delete_box.isVisible()))
+        cl.addWidget(self.delete_box)
         self.status = make_label("", 12, 600, "#34D399", True)
         cl.addWidget(self.status)
         self.body.addWidget(self.content)
@@ -311,6 +356,7 @@ class StudyResultsPage(ScrollPage):
         self.lock_card.show()
         self.password.clear()
         self.message.setText("")
+        self.delete_box.hide()
 
     def _unlock(self):
         if self.password.text() == ADMIN_PASSWORD:
@@ -351,6 +397,8 @@ class StudyResultsPage(ScrollPage):
             cl.addWidget(make_label(label, 12, 400, MUTED, True))
             self.cards_row.addWidget(card, 1)
         self.chart.set_data(d["chart"])
+        self.who.clear()
+        self.who.addItems(sorted({r["participant"] for r in tasks} | {r["participant"] for r in sus}))
         clear_layout(self.tables)
         self.tables.addWidget(make_label("Results by condition", 15, 700))
         self.tables.addWidget(make_table(SUMMARY_HEAD, d["summary"]))
@@ -382,6 +430,25 @@ class StudyResultsPage(ScrollPage):
             export_html(path, self.data)
             self.status.setText(f"Saved {path}. Open it in a browser and choose Print > Save as PDF.")
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def _delete_participant(self):
+        who = self.who.currentText()
+        if not who:
+            self.status.setText("No participant to delete.")
+            return
+        ask = QMessageBox.question(self, "Delete results",
+                                   f"Delete ALL results of participant {who}?\n\nThe rows are removed from tasks.csv "
+                                   "and sus.csv as well. This cannot be undone.",
+                                   QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if ask != QMessageBox.Yes:
+            return
+        try:
+            removed = delete_participant(who)
+        except OSError as exc:
+            self.status.setText(f"Could not delete: {exc}")
+            return
+        self.refresh()
+        self.status.setText(f"Deleted {who}: {removed} row(s) removed from the CSV files.")
 
     def _open_folder(self):
         DIR.mkdir(parents=True, exist_ok=True)
