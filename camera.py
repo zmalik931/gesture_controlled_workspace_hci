@@ -6,8 +6,6 @@ import time
 import imageio_ffmpeg
 import numpy as np
 
-# Video format sent by the camera. MJPEG worked best on this laptop.
-# If the picture ever looks wrong, try [] (automatic) or ["-pixel_format", "yuyv422"].
 DEFAULT_FORMAT = ["-vcodec", "mjpeg"]
 
 
@@ -69,52 +67,44 @@ class FfmpegCamera:
         return cmd + ["-i", f"video={name}", "-vf", f"scale={self.width}:{self.height}",
                       "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
 
-   
-def start(self, timeout=8.0):
-    """Automatically detect and try available cameras and formats."""
-    names = list_cameras(self._ffmpeg)
+    def start(self, timeout=8.0):
+        """Automatically detect and try available cameras and formats."""
+        names = list_cameras(self._ffmpeg)
 
-    if not names:
-        raise RuntimeError(
-            "No cameras found. Check camera connection and permissions."
-        )
+        if not names:
+            raise RuntimeError("No cameras found. Check camera connection and permissions.")
 
-    print("Available cameras:", names)
+        print("Available cameras:", names)
 
-    # Try the preferred device first, then all remaining cameras.
-    preferred = self.device if 0 <= self.device < len(names) else 0
-    camera_order = [preferred] + [
-        i for i in range(len(names)) if i != preferred
-    ]
+        # Try the preferred device first, then all remaining cameras.
+        preferred = self.device if 0 <= self.device < len(names) else 0
+        camera_order = [preferred] + [i for i in range(len(names)) if i != preferred]
 
-    attempts = [
-        (self.extra, True),  # Preferred format and requested resolution
-        ([], True),          # Automatic format and requested resolution
-        ([], False),         # Camera's default settings
-    ]
+        attempts = [
+            (self.extra, True),  # Preferred format and requested resolution
+            ([], True),          # Automatic format and requested resolution
+            ([], False),         # Camera's default settings
+        ]
 
-    errors = []
+        errors = []
 
-    for camera_index in camera_order:
-        name = names[camera_index]
-        print(f"\nTrying camera {camera_index}: {name}")
+        for camera_index in camera_order:
+            name = names[camera_index]
+            print(f"\nTrying camera {camera_index}: {name}")
 
-        for video_format, ask_size in attempts:
-            cmd = self._build_cmd(name, video_format, ask_size)
+            for video_format, ask_size in attempts:
+                cmd = self._build_cmd(name, video_format, ask_size)
+                message = self._try_start(cmd, timeout)
 
-            message = self._try_start(cmd, timeout)
+                if message is None:
+                    self.device = camera_index
+                    print("Camera started successfully:", name)
+                    return
 
-            if message is None:
-                self.device = camera_index
-                print("Camera started successfully:", name)
-                return
+                errors.append(f"{name}: {message}")
+                print("Attempt failed:", message)
 
-            errors.append(f"{name}: {message}")
-            print("Attempt failed:", message)
-
-    raise RuntimeError(
-        "Could not start any available camera.\n" + "\n".join(errors[-10:])
-    )
+        raise RuntimeError("Could not start any available camera.\n" + "\n".join(errors[-10:]))
 
     def _try_start(self, cmd, timeout):
         """Return None when frames arrive, otherwise ffmpeg's error text."""
