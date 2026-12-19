@@ -1,8 +1,13 @@
+"""Usability Study page: a controlled experiment you can run with real participants.
+
+Each participant does four timed tasks (move / rotate / resize / combined) on a target-matching pad, once with
+hand gestures and once with the mouse. Completion time and errors are logged to study_logs/tasks.csv and the
+System Usability Scale (SUS) answers to study_logs/sus.csv - ready for the evaluation chapter of the report."""
 import math
 import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QRadioButton, QVBoxLayout, QWidget)
 
@@ -24,7 +29,7 @@ TASKS = [
     ("Combined", {"pos", "rot", "scale"}, (0.25, 0.62, 45.0, 0.7), "Move, rotate and resize to match the outline."),
 ]
 DWELL = 0.7                   # seconds the square must stay on target
-ASSIST_GRAB = 1.6             # with assistance on, the grab area around the square is this much bigger
+ASSIST_GRAB = 2.2             # with assistance on, the grab area around the square is this much bigger
 
 
 class StudyPad(PracticePad):
@@ -40,6 +45,8 @@ class StudyPad(PracticePad):
         self._match_since = None
         self._was_grabbing = False
         self.assist = False                  # target assistance (easier grabbing)
+        self._hover = None                   # mouse position inside the pad (0..1), for the assistance ring
+        self.setMouseTracking(True)
         self.timer = QTimer(self)
         self.timer.setInterval(40)
         self.timer.timeout.connect(self._tick)
@@ -123,6 +130,7 @@ class StudyPad(PracticePad):
     def mouseMoveEvent(self, e):
         if self.input_mode != "mouse":
             return
+        self._hover = self._mapped(e.position())
         if self._grab:
             m = self._mapped(e.position())
             w, h = self._area()
@@ -155,10 +163,13 @@ class StudyPad(PracticePad):
         half = min(w, h) * 0.14 * ts
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        if self.assist and self._grab is None:          # show the bigger grab area
-            p.setPen(QPen(QColor(139, 92, 246, 150), 1.6, Qt.DotLine))
-            p.setBrush(Qt.NoBrush)
+        if self.assist and self._grab is None:          # show the bigger grab area; it turns green when you are inside
+            pointer = self._cursor if self.input_mode == "gesture" else self._hover
             r = self._radius()
+            inside = pointer is not None and math.hypot((pointer[0] - self.center[0]) * w,
+                                                        (pointer[1] - self.center[1]) * h) <= r
+            p.setPen(QPen(QColor(GREEN) if inside else QColor(139, 92, 246, 170), 2.2, Qt.SolidLine if inside else Qt.DotLine))
+            p.setBrush(QColor(52, 211, 153, 28) if inside else Qt.NoBrush)
             p.drawEllipse(QPointF(self.center[0] * w, self.center[1] * h), r, r)
         p.translate(tx * w, ty * h)
         p.rotate(ta)
@@ -180,10 +191,14 @@ class StudyPage(ScrollPage):
         self.running = False
         self.sus_groups = []
 
-        self.body.addWidget(make_label(
+        self.intro = make_label(
             "Run this with real participants (aim for 8-12). Alternate which condition goes first so practice "
             "does not bias the result. Results are saved to the study_logs folder next to the app.",
-            13, 400, MUTED, True))
+            13, 400, MUTED, True)
+        self.body.addWidget(self.intro)
+        self.session_line = make_label("", 13, 600, "#8FB4FF", True)   # replaces the setup box while a session runs
+        self.session_line.hide()
+        self.body.addWidget(self.session_line)
 
         top = QHBoxLayout()
         top.setSpacing(20)
@@ -192,7 +207,8 @@ class StudyPage(ScrollPage):
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
         ll.setSpacing(16)
-        ll.addWidget(self._setup_card())
+        self.setup_card = self._setup_card()
+        ll.addWidget(self.setup_card)
         ll.addWidget(self._camera_card())
         ll.addStretch(1)
         top.addWidget(left, 0)
@@ -209,6 +225,7 @@ class StudyPage(ScrollPage):
         self.clock.timeout.connect(self._update_clock)
         self.pad.completed.connect(self._task_completed)
         self.pad.error_made.connect(self._error)
+        QShortcut(QKeySequence("Ctrl+Shift+O"), self, activated=self._open_folder)   # researcher only
         self._set_condition()
         QApplication.instance().aboutToQuit.connect(self.shutdown)
 
@@ -239,15 +256,14 @@ class StudyPage(ScrollPage):
         lay.addWidget(self.condition)
         lay.addWidget(self.assist_box)
         self.consent = QCheckBox("I agree to take part")
-        self.consent.setStyleSheet("QCheckBox{color:#F1F5F9;spacing:8px;}")
+        self.consent.setStyleSheet("QCheckBox{color:#F1F5F9;spacing:8px;}"
+                                   "QCheckBox::indicator{width:18px;height:18px;border-radius:5px;border:2px solid #6B7BA8;background:#0E1428;}"
+                                   "QCheckBox::indicator:checked{background:#4F8CFF;border:2px solid #E2E8F0;}")
         note = make_label("Your results are saved on this computer under an ID, not your name. "
                           "Camera video is not recorded. You can stop at any time.", 12, 400, MUTED, True)
         self.pid.textChanged.connect(lambda _t: self.consent.setChecked(False))   # new person, new consent
         lay.addWidget(note)
         lay.addWidget(self.consent)
-        folder = GradientButton("Open results folder", primary=False, height=34)
-        folder.clicked.connect(self._open_folder)
-        lay.addWidget(folder)
         return card
 
     def _camera_card(self):
@@ -290,11 +306,11 @@ class StudyPage(ScrollPage):
         row.addWidget(self.skip_btn)
         lay.addWidget(self.task_title)
         lay.addWidget(self.task_text)
+        self.results = make_label("", 13, 600, "#FBBF24", True)      # messages sit at the top, where they are seen
+        lay.addWidget(self.results)
         lay.addWidget(self.clock_label)
         lay.addWidget(self.pad, 1)
         lay.addLayout(row)
-        self.results = make_label("", 12, 400, MUTED, True)
-        lay.addWidget(self.results)
         self._show_task_text()
         return card
 
@@ -309,7 +325,11 @@ class StudyPage(ScrollPage):
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(8)
-        style = "QRadioButton{color:#CBD5E1;spacing:4px;}"
+        style = ("QRadioButton{color:#CBD5E1;spacing:6px;}"
+                 "QRadioButton::indicator{width:16px;height:16px;border-radius:10px;border:2px solid #6B7BA8;background:#0E1428;}"
+                 "QRadioButton::indicator:hover{border-color:#8FB4FF;}"
+                 "QRadioButton::indicator:checked{border:2px solid #4F8CFF;background:qradialgradient("
+                 "cx:0.5,cy:0.5,radius:0.5,fx:0.5,fy:0.5,stop:0 #4F8CFF,stop:0.55 #4F8CFF,stop:0.65 #0E1428,stop:1 #0E1428);}")
         for i, q in enumerate(SUS_QUESTIONS):
             grid.addWidget(make_label(f"{i + 1}. {q}", 12, 400, "#E2E8F0", True), i, 0)
             group = QButtonGroup(self)
@@ -380,6 +400,12 @@ class StudyPage(ScrollPage):
         self.assist_box.setEnabled(False)
         self.consent.setEnabled(False)
         self.sus_card.hide()
+        self.setup_card.hide()                      # task and camera fit on one screen, no scrolling
+        self.intro.hide()
+        self.session_line.setText(f"Participant {self.pid.text().strip()}  ·  "
+                                  f"{'Hand gestures' if self._mode() == 'gesture' else 'Mouse'}")
+        self.session_line.show()
+        self.scroll.verticalScrollBar().setValue(0)
         self.start_btn.hide()
         self.skip_btn.show()
         self._show_task_text()
@@ -420,6 +446,7 @@ class StudyPage(ScrollPage):
             self._show_task_text()
         else:
             self.sus_card.show()
+            QTimer.singleShot(50, lambda: self.scroll.ensureWidgetVisible(self.sus_card))
             self.task_title.setText("All tasks finished")
             self.task_text.setText("Now ask the participant to fill in the questionnaire below.")
 
@@ -437,8 +464,12 @@ class StudyPage(ScrollPage):
             self.sus_result.setText(f"Could not write results: {exc}")
             return
         self.sus_result.setStyleSheet(f"color:{GREEN};")
-        self.sus_result.setText(f"Saved. SUS score {score:.1f} / 100 - {sus_label(score)}. "
-                                "Change the condition or participant to start the next session.")
+        print(f"[study] {self.pid.text().strip()} {self._mode()} SUS = {score:.1f} ({sus_label(score)})")   # researcher only
+        self.sus_result.setText("Thank you! Your answers have been saved.")
+        self.setup_card.show()
+        self.intro.show()
+        self.session_line.hide()
+        self.scroll.verticalScrollBar().setValue(0)
         for g in self.sus_groups:
             g.setExclusive(False)
             for b in g.buttons():
