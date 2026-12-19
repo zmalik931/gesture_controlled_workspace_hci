@@ -69,22 +69,52 @@ class FfmpegCamera:
         return cmd + ["-i", f"video={name}", "-vf", f"scale={self.width}:{self.height}",
                       "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
 
-    def start(self, timeout=8.0):
-        """Try the preferred format first, then let the camera choose. Not every webcam offers MJPEG."""
-        names = list_cameras(self._ffmpeg)
-        if not names:
-            raise RuntimeError("ffmpeg found no cameras.")
-        name = names[min(self.device, len(names) - 1)]
-        print("Using camera:", name)
-        attempts = [(self.extra, True),      # MJPEG at 640x480
-                    ([], True),              # any format at 640x480
-                    ([], False)]             # the camera's own default settings
+   
+def start(self, timeout=8.0):
+    """Automatically detect and try available cameras and formats."""
+    names = list_cameras(self._ffmpeg)
+
+    if not names:
+        raise RuntimeError(
+            "No cameras found. Check camera connection and permissions."
+        )
+
+    print("Available cameras:", names)
+
+    # Try the preferred device first, then all remaining cameras.
+    preferred = self.device if 0 <= self.device < len(names) else 0
+    camera_order = [preferred] + [
+        i for i in range(len(names)) if i != preferred
+    ]
+
+    attempts = [
+        (self.extra, True),  # Preferred format and requested resolution
+        ([], True),          # Automatic format and requested resolution
+        ([], False),         # Camera's default settings
+    ]
+
+    errors = []
+
+    for camera_index in camera_order:
+        name = names[camera_index]
+        print(f"\nTrying camera {camera_index}: {name}")
+
         for video_format, ask_size in attempts:
-            message = self._try_start(self._build_cmd(name, video_format, ask_size), timeout)
+            cmd = self._build_cmd(name, video_format, ask_size)
+
+            message = self._try_start(cmd, timeout)
+
             if message is None:
+                self.device = camera_index
+                print("Camera started successfully:", name)
                 return
-            print("Camera attempt failed:", message)
-        raise RuntimeError("Camera did not start: " + message)
+
+            errors.append(f"{name}: {message}")
+            print("Attempt failed:", message)
+
+    raise RuntimeError(
+        "Could not start any available camera.\n" + "\n".join(errors[-10:])
+    )
 
     def _try_start(self, cmd, timeout):
         """Return None when frames arrive, otherwise ffmpeg's error text."""
