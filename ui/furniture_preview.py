@@ -60,8 +60,8 @@ def draw_topdown(p: QPainter, rect: QRectF, items, room=(8.0, 6.0)):
     k = min(rect.width() / room[0], rect.height() / room[1]) * 0.94
     w, h = room[0] * k, room[1] * k
     floor = QRectF(rect.center().x() - w / 2, rect.center().y() - h / 2, w, h)
-    p.setPen(QPen(QColor("#34416A"), 1.6))
-    p.setBrush(QColor(150, 105, 70, 120))
+    p.setPen(QPen(QColor("#4A2F6B"), 1.6))
+    p.setBrush(QColor(120, 66, 165, 95))
     p.drawRoundedRect(floor, 6, 6)
     for it in items:
         hx, _h, hz = half_extents(it.kind)

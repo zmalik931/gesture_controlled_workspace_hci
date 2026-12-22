@@ -9,7 +9,7 @@ STEPS = ("pinch", "move", "rotate", "resize")
 
 PINCH_FRAMES = 8        # frames (~0.3 s) the pinch must be held
 MOVE_DISTANCE = 0.12    # how far the pinched hand must travel (fraction of the camera image)
-ROTATE_TOTAL = 30.0     # total degrees of two-finger rotation
+ROTATE_TOTAL = 30.0     # total degrees turned, with the handle or with two fingers
 RESIZE_CHANGE = 0.25    # hand distance must change by 25 % (bigger or smaller)
 
 
@@ -34,8 +34,9 @@ class TutorialProgress:
                 return step
         return None
 
-    def update(self, gf):
-        """Returns the list of steps completed by this frame (usually empty)."""
+    def update(self, gf, on_handle=False, handle_turn=0.0):
+        """Returns the list of steps completed by this frame (usually empty).
+        on_handle: the hand is holding the rotate handle; handle_turn: degrees turned with it in this frame."""
         newly = []
 
         def finish(step):
@@ -43,7 +44,7 @@ class TutorialProgress:
                 self.done.add(step)
                 newly.append(step)
 
-        if gf.mode == "pinch":
+        if gf.mode == "pinch" and not on_handle:
             self._pinch_frames += 1
             if self._pinch_frames >= PINCH_FRAMES:
                 finish("pinch")
@@ -56,8 +57,9 @@ class TutorialProgress:
             self._pinch_frames = 0
             self._start = None
 
-        if gf.mode == "rotate":
-            self._rotated += abs(gf.rotate_delta)
+        turned = abs(gf.rotate_delta) if gf.mode == "rotate" else abs(handle_turn)
+        if gf.mode == "rotate" or on_handle:
+            self._rotated += turned
             if self._rotated >= ROTATE_TOTAL:
                 finish("rotate")
         else:

@@ -1,12 +1,11 @@
 """Page 1: Home Dashboard."""
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from core.project_store import ProjectStore
 from ui.art import scene_factory
 from ui.components import (ActionCard, Card, GradientButton, ProjectsView,
                            RoundedImage, ScrollPage, confirm_delete, make_label)
-from ui.theme import ELECTRIC, MUTED
 
 RECENT_LIMIT = 6
 
@@ -15,12 +14,11 @@ class DashboardPage(ScrollPage):
     open_project = Signal(object)
 
     def __init__(self, store: ProjectStore, parent=None):
-        super().__init__("Dashboard", show_search=True, parent=parent,
-                         subtitle="Start a design, reopen a project, or learn the gestures.")
+        super().__init__("Dashboard", show_search=True, parent=parent)
         self.store = store
         self.body.addWidget(self._hero())
-        self.body.addWidget(self._recent())
         self.body.addLayout(self._quick_actions())
+        self.body.addWidget(self._recent())
         self.body.addStretch(1)
         self.header.search.textChanged.connect(lambda _t: self.refresh())
         self.refresh()
@@ -28,7 +26,7 @@ class DashboardPage(ScrollPage):
     # ---- sections -------------------------------------------------------
     def _hero(self):
         """Compact banner: a one-line welcome, ONE prominent action and one smaller one."""
-        hero = Card(radius=22, fill=("#16224A", "#1D1747"), hover_glow=False)
+        hero = Card(radius=22, fill=("#3A1450", "#1B0C36"), hover_glow=False)
         hero.setMinimumHeight(190)
         lay = QHBoxLayout(hero)
         lay.setContentsMargins(36, 22, 22, 22)
@@ -36,15 +34,13 @@ class DashboardPage(ScrollPage):
         left = QVBoxLayout()
         left.setSpacing(8)
         left.addStretch(1)
-        left.addWidget(make_label("Design your space with your hands", 28, 800, wrap=True))
-        left.addWidget(make_label("Start a room, arrange furniture, and keep it all in My Projects.", 14, 400, MUTED, True))
-        left.addSpacing(8)
+        left.addWidget(make_label("Design your space with your hands", 25, 700, wrap=True))
+        left.addSpacing(12)
         row = QHBoxLayout()
         row.setSpacing(12)
         create = GradientButton("+ Create new project", height=48)
-        create.setMinimumWidth(190)
         create.clicked.connect(lambda: self.navigate.emit("room_selection"))
-        explore = GradientButton("Templates", primary=False, height=40)
+        explore = GradientButton("Templates", primary=False, height=48)
         explore.clicked.connect(lambda: self.navigate.emit("templates"))
         row.addWidget(create)
         row.addWidget(explore)
@@ -78,9 +74,9 @@ class DashboardPage(ScrollPage):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(14)
         head = QHBoxLayout()
-        head.addWidget(make_label("Recent Projects", 20, 700))
+        head.addWidget(make_label("Recent projects", 18, 700))
         head.addStretch(1)
-        more = GradientButton("View all →", primary=False, height=34)
+        more = GradientButton("View all", primary=False, height=40)
         more.clicked.connect(lambda: self.navigate.emit("projects"))
         head.addWidget(more)
         lay.addLayout(head)

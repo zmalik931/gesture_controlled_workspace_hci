@@ -37,7 +37,9 @@ Design rules (mixed initiative: the assistant suggests, you decide):
 |---|---|
 | Pinch (thumb + index finger) over an item | Select |
 | Pinch and move your hand | Move the item |
-| Index + middle finger up, then turn your hand | Rotate the item |
+| Pinch the round handle above the selected item and move left / right | Rotate the item |
+| Pinch a 15° button beside the handle (keep pinching to repeat) | Rotate in steps |
+| Index + middle finger up, then turn your hand | Rotate the item (shortcut) |
 | Pinch with both hands, then move them apart / together | Resize the item |
 | Hold a closed fist for about 1 second | Pause / resume gestures |
 
@@ -64,6 +66,12 @@ Other scripts:
 - `python hand_test.py`: camera and hand-tracking check only
 - `python tests/test_gesture_engine.py`: automated tests for the gesture engine
 - `python tests/test_adaptive.py`: automated tests for the adaptive assistant and the user profile
+
+## Look and feel
+- All colours, text sizes and the font live in `ui/theme.py`; change a value there and the whole app follows.
+- The font is Montserrat (open source, SIL OFL), bundled in `assets/fonts/`, so it looks the same on every computer.
+- Buttons grow when you point at them, with the mouse or your hand. **Settings → Accessibility → Reduce motion** turns
+  this off.
 
 ## Project structure
 ```

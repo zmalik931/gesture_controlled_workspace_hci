@@ -49,6 +49,7 @@ class TrialResult:
     completed: bool
     seconds: float
     errors: int
+    assist: str = "off"     # target assistance: "off" | "on"
 
 
 class StudyLog:
@@ -68,8 +69,8 @@ class StudyLog:
     def elapsed(self):
         return 0.0 if self._t0 is None else time.monotonic() - self._t0
 
-    def finish(self, participant, condition, task, completed):
-        result = TrialResult(participant, condition, task, completed, round(self.elapsed(), 2), self.errors)
+    def finish(self, participant, condition, task, completed, assist="off"):
+        result = TrialResult(participant, condition, task, completed, round(self.elapsed(), 2), self.errors, assist)
         self.trials.append(result)
         self._t0 = None
         return result
@@ -88,12 +89,12 @@ class StudyLog:
 
     def save_trial(self, r: TrialResult):
         return self._append("tasks.csv", ["timestamp", "participant", "condition", "task", "completed", "seconds",
-                                          "errors"],
+                                          "errors", "assist"],
                             [datetime.now().isoformat(timespec="seconds"), r.participant, r.condition, r.task,
-                             int(r.completed), r.seconds, r.errors])
+                             int(r.completed), r.seconds, r.errors, r.assist])
 
-    def save_sus(self, participant, condition, answers, fatigue):
+    def save_sus(self, participant, condition, answers, fatigue, assist="off"):
         return self._append("sus.csv", ["timestamp", "participant", "condition", "sus_score", "arm_fatigue_1to5"]
-                            + [f"q{i + 1}" for i in range(10)],
+                            + [f"q{i + 1}" for i in range(10)] + ["assist"],
                             [datetime.now().isoformat(timespec="seconds"), participant, condition,
-                             sus_score(answers), fatigue] + list(answers))
+                             sus_score(answers), fatigue] + list(answers) + [assist])

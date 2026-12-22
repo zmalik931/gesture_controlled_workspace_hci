@@ -65,7 +65,7 @@ class HandWorker(QThread):
                 result = landmarker.detect_for_video(
                     mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
                 hands = [[(p.x, p.y) for p in hand] for hand in result.hand_landmarks]
-                gf = self.engine.update(hands)
+                gf = self.engine.update(hands, aspect=frame.shape[1] / frame.shape[0])
                 gf.brightness = brightness
                 self.gestures.emit(gf)
                 if not announced:

@@ -1,12 +1,12 @@
-"""Left sidebar: logo, navigation items, app info and profile."""
+"""Left sidebar: logo and navigation. In the 3D workspace it shrinks to icons, so the room gets the space."""
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
-from core.app_info import APP_NAME, APP_VERSION
-from ui.components import Avatar, HoverRepaint, KeyActivate, draw_focus_ring, make_label
+from core.app_info import APP_NAME
+from ui.components import HoverGrow, KeyActivate, draw_focus_ring, make_label
 from ui.icons import draw_icon
-from ui.theme import BLUE, BORDER, ELECTRIC, MUTED, SIDEBAR, SIDEBAR_WIDTH, TEXT, VIOLET
+from ui.theme import BORDER, MAGENTA, MUTED, SIDEBAR, SIDEBAR_COMPACT, SIDEBAR_WIDTH, TEXT, VIOLET, font
 
 NAV_ITEMS = [
     ("dashboard", "Dashboard", "dashboard"),
@@ -14,7 +14,8 @@ NAV_ITEMS = [
     ("templates", "Room Templates", "house"),
     ("furniture", "Furniture Library", "armchair"),
     ("tutorial", "Gesture Tutorial", "hand"),
-    ("study", "Usability Study", "chart"),
+    ("study", "Usability Study", "clipboard"),
+    ("results", "Study Results", "chart"),
     ("settings", "Settings", "settings"),
 ]
 
@@ -29,18 +30,19 @@ class LogoMark(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         g = QLinearGradient(r.topLeft(), r.bottomRight())
-        g.setColorAt(0, QColor(BLUE)); g.setColorAt(1, QColor(VIOLET))
+        g.setColorAt(0, QColor(MAGENTA)); g.setColorAt(1, QColor(VIOLET))
         p.setPen(Qt.NoPen); p.setBrush(g)
         p.drawRoundedRect(r, 13, 13)
         k = r.width() * 0.58
         draw_icon(p, "hand", QRectF(r.center().x() - k / 2, r.center().y() - k / 2, k, k), "white", 2.0)
 
 
-class NavItem(KeyActivate, HoverRepaint, QPushButton):
+class NavItem(KeyActivate, HoverGrow, QPushButton):
     def __init__(self, key, label, icon, shortcut="", parent=None):
         super().__init__(parent)
         self.key, self.label, self.icon_name, self.active = key, label, icon, False
-        self.setFixedHeight(46)
+        self.compact = False
+        self.setFixedHeight(50)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
         self.setAccessibleName(label)
@@ -50,27 +52,32 @@ class NavItem(KeyActivate, HoverRepaint, QPushButton):
         self.active = value
         self.update()
 
+    def set_compact(self, value):
+        self.compact = value
+        self.update()
+
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect())
+        r = self.grown(self.rect(), 2)
         hover, down = self.underMouse(), self.isDown()
-        p.setPen(Qt.NoPen)
         if self.active:
             g = QLinearGradient(r.topLeft(), r.topRight())
-            g.setColorAt(0, QColor(79, 140, 255, 75)); g.setColorAt(1, QColor(139, 92, 246, 35))
-            p.setBrush(g); p.drawRoundedRect(r, 12, 12)
-            p.setBrush(QColor(VIOLET)); p.drawRoundedRect(QRectF(0, 11, 3.5, r.height() - 22), 1.75, 1.75)
+            g.setColorAt(0, QColor(MAGENTA)); g.setColorAt(1, QColor(VIOLET))
+            p.setPen(Qt.NoPen); p.setBrush(g); p.drawRoundedRect(r, 14, 14)
         elif hover:
-            p.setBrush(QColor(255, 255, 255, 26 if down else 14)); p.drawRoundedRect(r, 12, 12)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(199, 125, 255, 60 if down else 34)); p.drawRoundedRect(r, 14, 14)
         color = TEXT if (self.active or hover) else MUTED
-        draw_icon(p, self.icon_name, QRectF(16, r.height() / 2 - 10, 20, 20), "#9DB9FF" if self.active else color)
-        f = QFont(self.font()); f.setPixelSize(14)
-        f.setWeight(QFont.Weight.DemiBold if self.active else QFont.Weight.Medium)
-        p.setFont(f); p.setPen(QColor(color))
-        p.drawText(QRectF(50, 0, r.width() - 56, r.height()), Qt.AlignVCenter | Qt.AlignLeft, self.label)
+        k = 22 + 2 * self.grow
+        x = r.center().x() if self.compact else 28
+        draw_icon(p, self.icon_name, QRectF(x - k / 2, r.center().y() - k / 2, k, k), color, 2.0)
+        if not self.compact:
+            p.setFont(font(15, 600 if self.active else 500)); p.setPen(QColor(color))
+            p.drawText(QRectF(52 + 2 * self.grow, 0, self.width() - 54, self.height()),
+                       Qt.AlignVCenter | Qt.AlignLeft, self.label)
         if self.hasFocus():
-            draw_focus_ring(p, r.adjusted(1, 1, -1, -1), 12)
+            draw_focus_ring(p, r.adjusted(1, 1, -1, -1), 14)
 
 
 class Sidebar(QFrame):
@@ -82,22 +89,17 @@ class Sidebar(QFrame):
         super().__init__(parent)
         self.setFixedWidth(SIDEBAR_WIDTH)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 24, 16, 16)
-        lay.setSpacing(6)
+        lay.setContentsMargins(14, 24, 14, 16)
+        lay.setSpacing(4)
 
         logo = QHBoxLayout()
         logo.setContentsMargins(6, 0, 0, 0)
         logo.setSpacing(12)
-        logo.addWidget(LogoMark(42))
-        col = QVBoxLayout()
-        col.setSpacing(0)
-        title = make_label(APP_NAME, 19, 800)
-        font = title.font(); font.setLetterSpacing(QFont.AbsoluteSpacing, 2.5); title.setFont(font)
-        col.addWidget(title)
-        col.addWidget(make_label("Interior Studio", 11, 500, MUTED))
-        logo.addLayout(col)
+        logo.addWidget(LogoMark(44))
+        self.title = make_label(APP_NAME, 18, 800)
+        logo.addWidget(self.title, 1)
         lay.addLayout(logo)
-        lay.addSpacing(26)
+        lay.addSpacing(22)
 
         self.items = {}
         for n, (key, label, icon) in enumerate(NAV_ITEMS, 1):
@@ -107,27 +109,20 @@ class Sidebar(QFrame):
             self.items[key] = item
         lay.addStretch(1)
 
-        help_btn = NavItem("help", "Help & gestures", "hand", "F1")
+        help_btn = NavItem("help", "Help & gestures", "help", "F1")
         help_btn.clicked.connect(self.help_requested)
         lay.addWidget(help_btn)
-        welcome = NavItem("welcome", "Welcome tour", "house", "")
+        welcome = NavItem("welcome", "Welcome tour", "play", "")
         welcome.setToolTip("Show the welcome screen again")
         welcome.clicked.connect(lambda: self.navigate.emit("welcome"))
         lay.addWidget(welcome)
-        lay.addSpacing(6)
-        lay.addWidget(make_label(f"Version {APP_VERSION}  ·  all processing stays on this computer", 12, 500, MUTED, True))
-        lay.addSpacing(6)
+        self._all = list(self.items.values()) + [help_btn, welcome]
 
-        prof = QFrame(); prof.setObjectName("Tile")
-        pl = QHBoxLayout(prof)
-        pl.setContentsMargins(12, 10, 12, 10)
-        pl.setSpacing(10)
-        pl.addWidget(Avatar("G", 36))
-        pc = QVBoxLayout(); pc.setSpacing(0)
-        pc.addWidget(make_label("Guest Designer", 13, 600))
-        pc.addWidget(make_label("Local profile", 11, 400, MUTED))
-        pl.addLayout(pc, 1)
-        lay.addWidget(prof)
+    def set_compact(self, value):
+        self.setFixedWidth(SIDEBAR_COMPACT if value else SIDEBAR_WIDTH)
+        self.title.setVisible(not value)
+        for item in self._all:
+            item.set_compact(value)
 
     def set_active(self, key):
         key = self.PARENT.get(key, key)

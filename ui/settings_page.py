@@ -1,6 +1,6 @@
 """Settings page: every value here changes the gesture engine / 3D view immediately (live)."""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QSlider, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QSlider, QVBoxLayout, QWidget)
 
 from core.settings import LIMITS, settings
 from ui.calibration import run_calibration
@@ -8,18 +8,6 @@ from ui.learned_dialog import LearnedDialog
 from ui import sound
 from ui.components import Card, GradientButton, ScrollPage, make_label
 from ui.theme import MUTED
-
-STYLE = """
-QSlider::groove:horizontal{height:6px;background:#1B2545;border-radius:3px;}
-QSlider::sub-page:horizontal{background:#4F8CFF;border-radius:3px;}
-QSlider::handle:horizontal{background:#F1F5F9;border:2px solid #4F8CFF;width:16px;height:16px;margin:-6px 0;border-radius:10px;}
-QCheckBox{color:#E2E8F0;spacing:10px;font-size:13px;}
-QCheckBox::indicator{width:20px;height:20px;border-radius:6px;border:1px solid #5B6B99;background:#0E1428;}
-QCheckBox::indicator:checked{background:#4F8CFF;border-color:#4F8CFF;}
-QComboBox{background:#0E1428;border:1px solid #5B6B99;border-radius:8px;padding:6px 10px;color:#F1F5F9;min-width:110px;}
-QComboBox QAbstractItemView{background:#0E1428;color:#F1F5F9;selection-background-color:#2A3A78;}
-"""
-
 
 class SliderRow(QWidget):
     """Label + slider + current value, bound to one setting."""
@@ -32,11 +20,11 @@ class SliderRow(QWidget):
         self.lo, self.hi = lo, hi
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(4)
+        lay.setSpacing(6)
         head = QHBoxLayout()
-        head.addWidget(make_label(title, 13, 600))
+        head.addWidget(make_label(title, 14, 600))
         head.addStretch(1)
-        self.value = make_label("", 12, 600, "#8FB4FF")
+        self.value = make_label("", 14, 600, "#DDB3FF")
         head.addWidget(self.value)
         lay.addLayout(head)
         self.slider = QSlider(Qt.Horizontal)
@@ -48,7 +36,8 @@ class SliderRow(QWidget):
         ends.addStretch(1)
         ends.addWidget(make_label(high_label, 11, 400, MUTED))
         lay.addLayout(ends)
-        lay.addWidget(make_label(help_text, 12, 400, MUTED, True))
+        self.setToolTip(help_text)                   # the ends of the slider explain it; details on hover
+        self.slider.setAccessibleDescription(help_text)
         self.slider.valueChanged.connect(self._moved)
         self.load()
 
@@ -68,16 +57,11 @@ class SliderRow(QWidget):
 
 class SettingsPage(ScrollPage):
     def __init__(self, parent=None):
-        super().__init__("Settings", parent=parent, subtitle="Tune how the app responds to you. Changes apply instantly.")
-        self.setStyleSheet(self.styleSheet() + STYLE)
+        super().__init__("Settings", parent=parent, subtitle="Changes are saved instantly. Hover over a setting for details.")
         self.rows = []
         self.checks = {}
 
-        self.body.addWidget(make_label(
-            "Everyone's hands and rooms are different. Settings are saved on this computer - "
-            "try them in the Gesture Tutorial or the workspace.", 13, 400, MUTED, True))
-
-        self.body.addWidget(self._card("Gesture settings", [
+        gestures = self._card("Gestures", [
             SliderRow("pinch_on", "Pinch strictness", "How close thumb and finger must be to count as a pinch. "
                       "Raise it if pinching is hard to trigger; lower it if it triggers by accident.",
                       "{:.2f}", "strict", "easy"),
@@ -87,74 +71,111 @@ class SettingsPage(ScrollPage):
                       "to the edge of the camera image.", "{:.2f}", "full range", "short reach"),
             self._combo("dominant_hand", "Dominant hand", [("Right hand", "right"), ("Left hand", "left")],
                         "Used when both hands are visible. Left-handed users can switch here."),
-        ]))
-        self.body.addWidget(self._calibration_card())
-        self.body.addWidget(self._assistant_card())
-        self.body.addWidget(self._card("Rotation", [
+        ])
+        rotation = self._card("Rotation", [
             SliderRow("rotate_gain", "Rotation speed", "How far the furniture turns for a given hand turn.",
                       "{:.1f}×", "slow", "fast"),
             SliderRow("rotate_deadzone", "Steadiness filter", "Ignores tiny hand wobble below this many degrees.",
                       "{:.1f}°", "off", "strong"),
-            self._check("rotate_reverse", "Reverse rotation direction"),
-            self._check("snap_rotation", "Snap rotation to 15° steps"),
-        ]))
-        self.body.addWidget(self._card("Accessibility", [
-            self._check("reduce_motion", "Reduce motion (no fades or animated demos)"),
-            self._check("large_ui", "Larger interface text  (applies the next time you start GESTURA)"),
-            self._check("high_contrast", "High contrast colours  (applies the next time you start GESTURA)"),
-            self._check("dwell_click", "Press buttons by holding the hand cursor on them (no pinch needed)"),
-            SliderRow("dwell_seconds", "Hold time for dwell-click", "How long to hold the cursor on a button before it "
+            self._check("rotate_reverse", "Reverse direction"),
+            self._check("snap_rotation", "Snap to 15° steps"),
+        ])
+        vision = self._card("Display", [
+            self._check("reduce_motion", "Reduce motion", "No fades, growing buttons or animated demos"),
+            self._check("large_ui", "Larger text (after restart)", "Applies the next time you start GESTURA"),
+            self._check("high_contrast", "High contrast (after restart)", "Applies the next time you start GESTURA"),
+        ])
+        comfort = self._card("Comfort", [
+            self._check("dwell_click", "Press buttons by holding the cursor",
+                        "Hold the hand cursor on a button to press it - no pinch needed"),
+            SliderRow("dwell_seconds", "Hold time", "How long to hold the cursor on a button before it "
                       "is pressed. Longer is safer, shorter is faster.", "{:.1f} s", "quick", "careful"),
             self._combo("break_minutes", "Break reminder", [("Off", 0), ("Every 5 min", 5), ("Every 10 min", 10),
                         ("Every 15 min", 15), ("Every 20 min", 20), ("Every 30 min", 30)],
                         "Holding an arm in the air gets tiring. A gentle reminder appears while hand tracking is on."),
-            make_label("Keyboard and mouse always work: Tab and Shift+Tab move between controls, Enter or Space "
-                       "presses one. Press F1 for every shortcut.", 12, 400, MUTED, True),
-        ]))
-        self.body.addWidget(self._card("Sound", [
-            self._check("sound_feedback", "Play short sounds when you grab, drop, undo, save or hit something"),
+        ])
+        sounds = self._card("Sound", [
+            self._check("sound_feedback", "Play sounds", "Short sounds when you grab, drop, undo, save or hit something"),
             SliderRow("sound_volume", "Volume", "How loud the sounds are.", "{:.0%}", "quiet", "loud"),
-        ]))
-        self.body.addWidget(self._card("Workspace and application", [
-            self._check("snap_grid", "Snap furniture to a grid while moving"),
+        ])
+        room = self._card("3D room", [
+            self._check("snap_grid", "Snap furniture to a grid"),
             SliderRow("grid_size", "Grid size", "Distance between snap points (room units).", "{:.2f}",
                       "fine", "coarse"),
-            self._check("avoid_overlap", "Stop furniture from overlapping other furniture or going through walls"),
-            self._check("show_hints", "Show helper hints in the workspace"),
-            self._check("show_welcome", "Show the welcome screen when the app starts"),
-        ]))
-        reset = GradientButton("Reset all to defaults", primary=False, height=38)
+            self._check("avoid_overlap", "Keep furniture from overlapping",
+                        "Furniture stops at walls and at other furniture"),
+        ])
+        app = self._card("Application", [
+            self._check("show_hints", "Show hints in the workspace"),
+            self._check("show_welcome", "Show the welcome screen at start"),
+        ])
+
+        # one topic at a time: tabs on top, at most two columns of cards below
+        groups = [("Gestures", [gestures], [self._calibration_card(), rotation]),
+                  ("Assistance", [self._assistant_card()], []),
+                  ("Accessibility", [vision], [comfort]),
+                  ("Sound", [sounds], []),
+                  ("Workspace", [room], [app])]
+        self.tabs, self.tab_pages = {}, {}
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        self.body.addLayout(bar)
+        for name, left, right in groups:
+            tab = GradientButton(name, primary=False, height=42)
+            tab.clicked.connect(lambda _=False, n=name: self.show_tab(n))
+            bar.addWidget(tab)
+            page = QWidget()
+            row = QHBoxLayout(page)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(20)
+            for cards in (left, right):
+                col = QVBoxLayout()
+                col.setSpacing(20)
+                for card in cards:
+                    col.addWidget(card)
+                col.addStretch(1)
+                row.addLayout(col, 1)
+            self.tabs[name], self.tab_pages[name] = tab, page
+            self.body.addWidget(page)
+        bar.addStretch(1)
+        reset = GradientButton("Reset all", primary=False, height=42)
+        reset.setToolTip("Reset every setting to its default")
         reset.clicked.connect(self._reset)
-        self.body.addWidget(reset, 0, Qt.AlignLeft)
+        bar.addWidget(reset)
+        self.show_tab("Gestures")
         self.body.addStretch(1)
+
+    def show_tab(self, name):
+        for key, page in self.tab_pages.items():
+            page.setVisible(key == name)
+            self.tabs[key].primary = key == name
+            self.tabs[key].update()
+        self.scroll.verticalScrollBar().setValue(0)
 
     def _calibration_card(self):
         card = Card(radius=16, hover_glow=False)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(22, 18, 22, 20)
+        lay.setContentsMargins(24, 20, 24, 20)
         lay.setSpacing(10)
         lay.addWidget(make_label("Calibration", 16, 700))
-        lay.addWidget(make_label("A 20-second routine that measures how you pinch and how far you comfortably reach, "
-                                 "then sets pinch strictness and reach margin for you.", 12, 400, MUTED, True))
-        self.cal_status = make_label("", 12, 600, "#8FB4FF")
-        btn = GradientButton("Calibrate now", height=38)
+        lay.addWidget(make_label("Fit pinch and reach to your hand in 20 seconds.", 13, 400, MUTED, True))
+        self.cal_status = make_label("", 13, 600, "#DDB3FF")
+        btn = GradientButton("Calibrate now", height=42)
         btn.clicked.connect(self._calibrate)
         lay.addWidget(self.cal_status)
         lay.addWidget(btn, 0, Qt.AlignLeft)
         return card
 
     def _assistant_card(self):
-        card = self._card("Intelligent assistance", [
-            make_label("While hand tracking is on, GESTURA learns how you use gestures and adapts to you. It only "
-                       "changes interaction settings, never your design. Every change is announced with the reason "
-                       "and an Undo button; if you undo a change or set a value yourself, it stops adjusting that "
-                       "setting.", 12, 400, MUTED, True),
-            self._check("adaptive_pinch", "Tune pinch strictness to my hand while I work"),
-            self._check("adaptive_smoothing", "Steady the cursor when my arm seems tired"),
-            self._check("wellbeing_tips", "Suggest a break or help when I seem tired or stuck"),
-            self._check("adaptive_hints", "Fade hints for gestures I have mastered"),
+        card = self._card("Adaptive assistant", [
+            make_label("GESTURA adapts to your hand while tracking is on. It never changes your design, and you can "
+                       "undo every change.", 13, 400, MUTED, True),
+            self._check("adaptive_pinch", "Tune pinch to my hand"),
+            self._check("adaptive_smoothing", "Steady the cursor when my arm is tired"),
+            self._check("wellbeing_tips", "Suggest breaks and help"),
+            self._check("adaptive_hints", "Hide hints for gestures I know"),
         ])
-        btn = GradientButton("See what GESTURA has learned", primary=False, height=38)
+        btn = GradientButton("See what GESTURA has learned", primary=False, height=42)
         btn.clicked.connect(lambda: LearnedDialog(self).exec())
         card.layout().addWidget(btn, 0, Qt.AlignLeft)
         return card
@@ -166,8 +187,8 @@ class SettingsPage(ScrollPage):
     def _card(self, title, widgets):
         card = Card(radius=16, hover_glow=False)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(22, 18, 22, 20)
-        lay.setSpacing(16)
+        lay.setContentsMargins(24, 20, 24, 22)
+        lay.setSpacing(18)
         lay.addWidget(make_label(title, 16, 700))
         for w in widgets:
             lay.addWidget(w)
@@ -175,8 +196,10 @@ class SettingsPage(ScrollPage):
                 self.rows.append(w)
         return card
 
-    def _check(self, name, text):
+    def _check(self, name, text, details=""):
         box = QCheckBox(text)
+        box.setToolTip(details)
+        box.setAccessibleDescription(details)
         box.setChecked(getattr(settings, name))
         box.toggled.connect(lambda v, n=name: settings.set(n, v))
         self.checks[name] = box
@@ -188,7 +211,7 @@ class SettingsPage(ScrollPage):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
         row = QHBoxLayout()
-        row.addWidget(make_label(title, 13, 600))
+        row.addWidget(make_label(title, 14, 600))
         row.addStretch(1)
         combo = QComboBox()
         combo.setAccessibleName(title)
@@ -198,7 +221,8 @@ class SettingsPage(ScrollPage):
         combo.currentIndexChanged.connect(lambda _i, n=name, c=combo: settings.set(n, c.currentData()))
         row.addWidget(combo)
         lay.addLayout(row)
-        lay.addWidget(make_label(help_text, 12, 400, MUTED, True))
+        w.setToolTip(help_text)
+        combo.setAccessibleDescription(help_text)
         w.combo, w.setting = combo, name
         self.checks[name] = combo
         return w

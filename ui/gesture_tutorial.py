@@ -4,7 +4,7 @@ import math
 import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from core.gestures import GESTURES
@@ -14,7 +14,8 @@ from ui.calibration import run_calibration
 from tracking.tutorial_progress import STEPS, TutorialProgress
 from ui.components import Card, FlowGrid, GradientButton, IconBadge, ScrollPage, make_label
 from core.settings import settings
-from ui.theme import BG, BLUE, BORDER, ELECTRIC, MUTED, VIOLET
+from ui.icons import draw_icon
+from ui.theme import ACCENT, BORDER, MAGENTA, MUTED, VIOLET, font
 
 GREEN = "#34D399"
 TIPS = [
@@ -24,6 +25,10 @@ TIPS = [
     "Rest your arm between attempts - raised arms get tired quickly.",
     "Hold a closed fist for one second to pause gestures (and again to resume) - handy when you talk or scratch your nose.",
 ]
+
+
+HANDLE_R = 24                 # size of the rotate handle on the practice square
+TURN_WIDTH = 420.0            # moving the hand across the whole pad turns the square this many degrees
 
 
 def _clamp(v, lo, hi):
@@ -37,7 +42,7 @@ class PracticePad(QWidget):
         super().__init__(parent)
         self.setMinimumSize(280, 300)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.hint = "Start the camera, then try the gestures on this square."
+        self.hint = "Start the camera to practise on this square."
         self.reset()
 
     def reset(self):
@@ -48,12 +53,33 @@ class PracticePad(QWidget):
         self._pinched = False
         self._grab = None
         self._resize_base = None
+        self._turn = None                 # last sideways position while the rotate handle is held
+        self.turned = 0.0                 # degrees turned with the handle by the last input
         self.paused, self.fist = False, 0.0
         self.update()
 
     def clear_cursor(self):
-        self._cursor, self._pinched, self._grab = None, False, None
+        self._cursor, self._pinched, self._grab, self._turn = None, False, None, None
         self.update()
+
+    # ---- rotate handle: pinch (or press) it, then move left or right -----------------------------------
+    def _handle(self):
+        """Centre of the handle in pixels: above the square, or below it when there is no room."""
+        w, h = self.width(), self.height() - 40
+        half = min(w, h) * 0.14 * self.factor
+        x, y = self.center[0] * w, self.center[1] * h - half * 1.45 - HANDLE_R - 6
+        if y < HANDLE_R + 4:
+            y = self.center[1] * h + half * 1.45 + HANDLE_R + 6
+        return QPointF(_clamp(x, HANDLE_R + 4, w - HANDLE_R - 4), _clamp(y, HANDLE_R + 4, h - HANDLE_R))
+
+    def _on_handle(self, m):
+        c = self._handle()
+        return math.hypot(m[0] * self.width() - c.x(), m[1] * (self.height() - 40) - c.y()) <= HANDLE_R + 12
+
+    def _turn_to(self, x):
+        step = (x - self._turn) * TURN_WIDTH * settings.rotate_gain * settings.rotation_sign
+        self._turn, self.turned = x, step
+        self.angle = (self.angle + step) % 360
 
     def _radius(self):
         return min(self.width(), self.height() - 40) * 0.14 * self.factor * 1.42
@@ -65,6 +91,9 @@ class PracticePad(QWidget):
             mapped = (_clamp((gf.cursor[0] - m) / (1 - 2 * m), 0, 1),
                       _clamp((gf.cursor[1] - m) / (1 - 2 * m), 0, 1))
         self._cursor = mapped
+        self.turned = 0.0
+        if gf.mode != "pinch" or gf.paused or gf.pinch_ended:
+            self._turn = None
         self.paused = gf.paused
         self.fist = gf.fist_progress
         if gf.paused or gf.fist_progress > 0:
@@ -82,7 +111,11 @@ class PracticePad(QWidget):
         if gf.resize_ended:
             self._resize_base = None
         if gf.mode == "pinch" and mapped is not None:
-            if gf.pinch_started:
+            if gf.pinch_started and self._on_handle(mapped):
+                self._turn = mapped[0]
+            elif self._turn is not None:
+                self._turn_to(mapped[0])
+            elif gf.pinch_started:
                 dx, dy = (mapped[0] - self.center[0]) * self.width(), (mapped[1] - self.center[1]) * (self.height() - 40)
                 if (dx * dx + dy * dy) ** 0.5 <= self._radius():
                     self._grab = (self.center[0] - mapped[0], self.center[1] - mapped[1])
@@ -102,10 +135,10 @@ class PracticePad(QWidget):
         w, h = self.width(), self.height()
         area = QRectF(0.5, 0.5, w - 1, h - 1)
         bg = QLinearGradient(0, 0, 0, h)
-        bg.setColorAt(0, QColor("#0E1530")); bg.setColorAt(1, QColor("#0A0F22"))
+        bg.setColorAt(0, QColor("#160C25")); bg.setColorAt(1, QColor("#0B0614"))
         p.setBrush(bg); p.setPen(QPen(QColor(BORDER), 1.2))
         p.drawRoundedRect(area, 16, 16)
-        p.setPen(Qt.NoPen); p.setBrush(QColor(79, 140, 255, 40))
+        p.setPen(Qt.NoPen); p.setBrush(QColor(199, 125, 255, 40))
         for gx in range(24, w - 12, 32):
             for gy in range(24, h - 12, 32):
                 p.drawEllipse(QPointF(gx, gy), 1.4, 1.4)
@@ -116,34 +149,45 @@ class PracticePad(QWidget):
         p.rotate(self.angle)
         grabbed = self._grab is not None
         if grabbed:
-            p.setBrush(QColor(139, 92, 246, 70)); p.setPen(Qt.NoPen)
+            p.setBrush(QColor(182, 92, 255, 70)); p.setPen(Qt.NoPen)
             p.drawRoundedRect(QRectF(-half * 1.25, -half * 1.25, half * 2.5, half * 2.5), 22, 22)
         g = QLinearGradient(-half, -half, half, half)
-        g.setColorAt(0, QColor(BLUE)); g.setColorAt(1, QColor(VIOLET))
-        p.setBrush(g); p.setPen(QPen(QColor("#C7D8FF"), 2 if grabbed else 1.2))
+        g.setColorAt(0, QColor(MAGENTA)); g.setColorAt(1, QColor(VIOLET))
+        p.setBrush(g); p.setPen(QPen(QColor("#EBD3FF"), 2 if grabbed else 1.2))
         p.drawRoundedRect(QRectF(-half, -half, half * 2, half * 2), 14, 14)
         p.setBrush(QColor(255, 255, 255, 230)); p.setPen(Qt.NoPen)        # marker so rotation is visible
         p.drawPolygon(QPolygonF([QPointF(0, -half * 0.78), QPointF(-half * 0.22, -half * 0.35),
                                  QPointF(half * 0.22, -half * 0.35)]))
         p.restore()
 
+        if self._grab is None and self._resize_base is None:        # the rotate handle
+            c, held = self._handle(), self._turn is not None
+            g = QLinearGradient(c.x() - HANDLE_R, 0, c.x() + HANDLE_R, 0)
+            g.setColorAt(0, QColor(MAGENTA)); g.setColorAt(1, QColor(VIOLET))
+            r = HANDLE_R + (3 if held else 0)
+            p.setBrush(g); p.setPen(QPen(QColor("#F7F2FC" if held else "#DDB3FF"), 2.4 if held else 1.6))
+            p.drawEllipse(c, r, r)
+            draw_icon(p, "rotate", QRectF(c.x() - 12, c.y() - 12, 24, 24), "#FFFFFF", 2.2)
+            if held:
+                for side, icon in ((-1, "left"), (1, "right")):
+                    draw_icon(p, icon, QRectF(c.x() + side * 46 - 11, c.y() - 11, 22, 22), "#DDB3FF", 2.4)
+
         if self._cursor is not None:
             c = QPointF(self._cursor[0] * w, self._cursor[1] * (h - 40))
-            p.setPen(QPen(QColor(ELECTRIC), 3))
-            p.setBrush(QColor(139, 92, 246, 200) if self._pinched else QColor(79, 140, 255, 45))
+            p.setPen(QPen(QColor(ACCENT), 3))
+            p.setBrush(QColor(182, 92, 255, 200) if self._pinched else QColor(199, 125, 255, 45))
             r = 10 if self._pinched else 16
             p.drawEllipse(c, r, r)
 
         if self.paused or self.fist > 0:
             p.setPen(QColor("#F59E0B"))
-            f = QFont(self.font()); f.setPixelSize(14); f.setBold(True); p.setFont(f)
+            p.setFont(font(15, 700))
             p.drawText(QRectF(12, 10, w - 24, 26), Qt.AlignCenter,
                        "PAUSED - hold a fist for 1 s to resume" if self.paused else
                        f"Hold the fist... {int(self.fist * 100)}%")
         if self.hint:
-            f = QFont(self.font()); f.setPixelSize(12)
-            p.setFont(f); p.setPen(QColor(MUTED))
-            p.drawText(QRectF(12, h - 34, w - 24, 26), Qt.AlignCenter, self.hint)
+            p.setFont(font(14, 500)); p.setPen(QColor(MUTED))
+            p.drawText(QRectF(12, h - 38, w - 24, 28), Qt.AlignCenter, self.hint)
 
 
 class ProgressBar(QWidget):
@@ -164,7 +208,7 @@ class ProgressBar(QWidget):
         p.drawRoundedRect(r, 5, 5)
         if self.value > 0:
             g = QLinearGradient(r.topLeft(), r.topRight())
-            g.setColorAt(0, QColor(BLUE)); g.setColorAt(1, QColor(VIOLET))
+            g.setColorAt(0, QColor(MAGENTA)); g.setColorAt(1, QColor(VIOLET))
             p.setBrush(g)
             p.drawRoundedRect(QRectF(0, 0, max(10.0, r.width() * self.value), r.height()), 5, 5)
 
@@ -179,7 +223,7 @@ class StepCard(Card):
         col = QVBoxLayout()
         col.setSpacing(3)
         col.addWidget(make_label(f"{number}. {gesture['title']}", 14, 700))
-        col.addWidget(make_label(gesture["short"], 12, 600, "#8FB4FF"))
+        col.addWidget(make_label(gesture["short"], 12, 600, "#DDB3FF"))
         col.addWidget(make_label(gesture["detail"], 12, 400, MUTED, True))
         self.status = make_label("Not yet", 12, 700, MUTED)
         col.addSpacing(2)
@@ -189,20 +233,20 @@ class StepCard(Card):
     def set_state(self, done, current):
         if done:
             self.status.setText("✓ Done")
-            self.status.setStyleSheet(f"color:{GREEN};font-size:12px;font-weight:700;background:transparent;")
+            self.status.setStyleSheet(f"color:{GREEN};font-size:14px;font-weight:700;background:transparent;")
         elif current:
             self.status.setText("→ Try this next")
-            self.status.setStyleSheet(f"color:{ELECTRIC};font-size:12px;font-weight:700;background:transparent;")
+            self.status.setStyleSheet(f"color:{ACCENT};font-size:14px;font-weight:700;background:transparent;")
         else:
             self.status.setText("Not yet")
-            self.status.setStyleSheet(f"color:{MUTED};font-size:12px;font-weight:700;background:transparent;")
+            self.status.setStyleSheet(f"color:{MUTED};font-size:14px;font-weight:700;background:transparent;")
 
 
 class DemoWidget(QWidget):
     """Small looping pictogram of the current gesture (static when 'Reduce motion' is on)."""
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(190, 130)
+        self.setFixedSize(210, 150)
         self.key = "pinch"
         self._t0 = time.monotonic()
         self._timer = QTimer(self)
@@ -227,22 +271,22 @@ class DemoWidget(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
-        p.setPen(QPen(QColor(BORDER), 1.2)); p.setBrush(QColor("#0E1530"))
+        p.setPen(QPen(QColor(BORDER), 1.2)); p.setBrush(QColor("#160C25"))
         p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 14, 14)
         ph = 0.5 if settings.reduce_motion else (math.sin((time.monotonic() - self._t0) * 2.2) + 1) / 2   # 0..1..0
         c = QPointF(w / 2, h / 2)
 
         def square(cx, cy, half, ang=0.0, hot=False):
             p.save(); p.translate(cx, cy); p.rotate(ang)
-            p.setBrush(QColor(139, 92, 246, 90) if hot else QColor(37, 99, 235, 200))
-            p.setPen(QPen(QColor("#C7D8FF"), 1.6))
+            p.setBrush(QColor(182, 92, 255, 90) if hot else QColor(168, 67, 217, 200))
+            p.setPen(QPen(QColor("#EBD3FF"), 1.6))
             p.drawRoundedRect(QRectF(-half, -half, 2 * half, 2 * half), 8, 8)
             p.setBrush(QColor("white")); p.setPen(Qt.NoPen)
             p.drawPolygon(QPolygonF([QPointF(0, -half * 0.7), QPointF(-half * 0.2, -half * 0.3), QPointF(half * 0.2, -half * 0.3)]))
             p.restore()
 
         def finger(pt, solid=False):
-            p.setPen(QPen(QColor("white"), 2.4)); p.setBrush(QColor(139, 92, 246, 230) if solid else QColor(255, 255, 255, 40))
+            p.setPen(QPen(QColor("white"), 2.4)); p.setBrush(QColor(182, 92, 255, 230) if solid else QColor(255, 255, 255, 40))
             p.drawEllipse(pt, 9, 9)
 
         if self.key == "pinch":
@@ -256,9 +300,11 @@ class DemoWidget(QWidget):
             finger(QPointF(x, c.y() - 28), True)
             p.setPen(QPen(QColor(MUTED), 1.6, Qt.DashLine)); p.drawLine(QPointF(c.x() - 46, c.y() + 50), QPointF(c.x() + 46, c.y() + 50))
         elif self.key == "rotate":
-            square(c.x(), c.y(), 28, ang=-45 + 90 * ph, hot=True)
-            p.setPen(QPen(QColor(MUTED), 1.6)); p.setBrush(Qt.NoBrush)
-            p.drawArc(QRectF(c.x() - 50, c.y() - 50, 100, 100), 30 * 16, 120 * 16)
+            square(c.x(), c.y() + 22, 24, ang=-45 + 90 * ph, hot=True)
+            x, y = c.x() - 44 + 88 * ph, c.y() - 42
+            p.setPen(QPen(QColor(MUTED), 1.6, Qt.DashLine)); p.drawLine(QPointF(c.x() - 44, y), QPointF(c.x() + 44, y))
+            p.setPen(QPen(QColor("#F7F2FC"), 1.6)); p.setBrush(QColor(MAGENTA)); p.drawEllipse(QPointF(x, y), 15, 15)
+            draw_icon(p, "rotate", QRectF(x - 8, y - 8, 16, 16), "#FFFFFF", 2.4)
         else:
             gap = 30 + 60 * ph
             finger(QPointF(c.x() - gap, c.y() - 36), True); finger(QPointF(c.x() + gap, c.y() - 36), True)
@@ -277,7 +323,7 @@ class GuideCard(Card):
         row.setSpacing(8)
         self.tabs = {}
         for i, key in enumerate(STEPS):
-            b = GradientButton(f"{i + 1}  {gestures[key]['title']}", primary=False, height=40)
+            b = GradientButton(f"{i + 1}  {gestures[key]['title']}", primary=False, height=42)
             b.clicked.connect(lambda _=False, k=key: self.show_step(k))
             self.tabs[key] = b
             row.addWidget(b)
@@ -289,7 +335,7 @@ class GuideCard(Card):
         body.addWidget(self.demo, 0, Qt.AlignTop)
         col = QVBoxLayout()
         col.setSpacing(6)
-        self.title = make_label("", 17, 700)
+        self.title = make_label("", 18, 700)
         self.pose = make_label("", 13, 400, MUTED, True)
         self.do = make_label("", 13, 400, MUTED, True)
         self.result = make_label("", 13, 400, MUTED, True)
@@ -305,9 +351,9 @@ class GuideCard(Card):
         g = self.gestures[key]
         self.demo.set_key(key)
         self.title.setText(f"{g['title']}  -  {g['short'].lower()}")
-        self.pose.setText(f"<b style='color:#E2E8F0'>Hand position:</b> {g['pose']}")
-        self.do.setText(f"<b style='color:#E2E8F0'>Do this:</b> {g['do']}")
-        self.result.setText(f"<b style='color:#E2E8F0'>You will see:</b> {g['result']}")
+        self.pose.setText(f"<b style='color:#EDE4F7'>Hand position:</b> {g['pose']}")
+        self.do.setText(f"<b style='color:#EDE4F7'>Do this:</b> {g['do']}")
+        self.result.setText(f"<b style='color:#EDE4F7'>You will see:</b> {g['result']}")
         for lbl in (self.pose, self.do, self.result):
             lbl.setTextFormat(Qt.RichText)
         self._badge()
@@ -317,11 +363,11 @@ class GuideCard(Card):
 
     def _badge(self):
         if self.current in self.done:
-            self.badge.setText("✓ Done - you have learned this gesture")
-            self.badge.setStyleSheet(f"color:{GREEN};font-size:13px;font-weight:700;background:transparent;")
+            self.badge.setText("✓ Done")
+            self.badge.setStyleSheet(f"color:{GREEN};font-size:15px;font-weight:700;background:transparent;")
         else:
-            self.badge.setText("Not done yet - try it in front of the camera")
-            self.badge.setStyleSheet(f"color:{ELECTRIC};font-size:13px;font-weight:700;background:transparent;")
+            self.badge.setText("Try it in front of the camera")
+            self.badge.setStyleSheet(f"color:{ACCENT};font-size:15px;font-weight:700;background:transparent;")
 
     def set_state(self, done, nxt):
         self.done = set(done)
@@ -334,6 +380,8 @@ class GuideCard(Card):
 
 
 class GestureTutorialPage(ScrollPage):
+    OFF_TEXT = "Off. Video stays on this computer."
+
     def __init__(self, parent=None):
         super().__init__("Gesture Tutorial", parent=parent)
         self.worker = None
@@ -372,14 +420,15 @@ class GestureTutorialPage(ScrollPage):
         self.preview = QLabel("")
         self.preview.setAlignment(Qt.AlignCenter)
         self.preview.setFixedSize(300, 225)
-        self.preview.setStyleSheet("background:#070B18;border-radius:10px;color:#A8B5C9;")
+        self.preview.setStyleSheet("background:#07040C;border-radius:10px;color:#BDAED0;")
         self.preview.hide()                                    # shown only while the camera is on
         lay.addWidget(self.preview, 0, Qt.AlignHCenter)
-        self.status = make_label("Camera is off. It is only used while you press Start.", 13, 400, MUTED, True)
-        self.mode_label = make_label("Gesture: -", 12, 600, "#8FB4FF")
-        self.cam_btn = GradientButton("Start camera", height=40)
+        self.status = make_label(self.OFF_TEXT, 13, 400, MUTED, True)
+        self.mode_label = make_label("Gesture: -", 13, 600, "#DDB3FF")
+        self.mode_label.hide()                                  # says something only while the camera is on
+        self.cam_btn = GradientButton("Start camera", height=44, icon="camera")
         self.cam_btn.clicked.connect(self._toggle_camera)
-        self.cal_btn = GradientButton("Calibrate (20 s)", primary=False, height=36)
+        self.cal_btn = GradientButton("Calibrate (20 s)", primary=False, height=42)
         self.cal_btn.clicked.connect(self._calibrate)
         self.watchdog = FrameWatchdog(10, self)
         self.watchdog.timed_out.connect(lambda: self._fail(NO_IMAGE_TEXT + "."))
@@ -400,9 +449,9 @@ class GestureTutorialPage(ScrollPage):
         self.message = make_label("", 12, 400, MUTED, True)
         row = QHBoxLayout()
         row.setSpacing(10)
-        self.reset_btn = GradientButton("Reset", primary=False, height=36)
+        self.reset_btn = GradientButton("Reset", primary=False, height=42)
         self.reset_btn.clicked.connect(self.reset_progress)
-        self.go_btn = GradientButton("Start designing", height=36)
+        self.go_btn = GradientButton("Start designing", height=42)
         self.go_btn.clicked.connect(lambda: self.navigate.emit("room_selection"))
         row.addWidget(self.reset_btn)
         row.addWidget(self.go_btn)
@@ -418,7 +467,7 @@ class GestureTutorialPage(ScrollPage):
         lay.setContentsMargins(16, 14, 16, 16)
         lay.setSpacing(10)
         lay.addWidget(make_label("Practice pad", 15, 700))
-        self.goal = make_label("", 13, 600, "#8FB4FF", True)
+        self.goal = make_label("", 13, 600, "#DDB3FF", True)
         lay.addWidget(self.goal)
         self.pad = PracticePad()
         lay.addWidget(self.pad, 1)
@@ -442,12 +491,13 @@ class GestureTutorialPage(ScrollPage):
         self.bar.set_value(len(done) / len(STEPS))
         self.count_label.setText(f"{len(done)} of {len(STEPS)} gestures learned")
         if self.progress.complete:
-            self.goal.setText("All four gestures learned. You are ready to design a room.")
-            self.message.setText("Nice work! Open a new project and try the same gestures on real furniture.")
+            self.goal.setText("All four gestures learned.")
+            self.message.setText("Now try the same gestures on real furniture.")
         else:
             g = self.gestures[nxt]
-            self.goal.setText(f"Next: {g['title']}. {g['detail']}")
-            self.message.setText("Perform each gesture in front of the camera. The checklist updates by itself.")
+            self.goal.setText(f"Next: {g['title'].lower()}")
+            self.message.setText("")
+        self.message.setVisible(self.progress.complete)
         self.go_btn.setVisible(self.progress.complete)
 
     def reset_progress(self):
@@ -458,7 +508,7 @@ class GestureTutorialPage(ScrollPage):
     def handle_gesture(self, gf):
         self.pad.apply_gesture(gf)
         self.mode_label.setText(f"Gesture: {gf.mode}   ·   hands: {gf.hands}")
-        if self.progress.update(gf):
+        if self.progress.update(gf, on_handle=self.pad._turn is not None, handle_turn=self.pad.turned):
             self._refresh()
 
     # ---- camera -----------------------------------------------------------------
@@ -473,6 +523,7 @@ class GestureTutorialPage(ScrollPage):
         self.worker.finished.connect(self._on_worker_finished)
         self.cam_btn.setText("Stop camera")
         self.preview.show()
+        self.mode_label.show()
         self.status.setText("Starting camera...")
         self.pad.hint = "Pinch the square to grab it, then move your hand."
         self.status.setStyleSheet("")
@@ -523,8 +574,9 @@ class GestureTutorialPage(ScrollPage):
             self.preview.clear()
             self.preview.hide()
             self.mode_label.setText("Gesture: -")
-            self.status.setText("Camera is off. It is only used while you press Start.")
-            self.pad.hint = "Start the camera, then try the gestures on this square."
+            self.mode_label.hide()
+            self.status.setText(self.OFF_TEXT)
+            self.pad.hint = "Start the camera to practise on this square."
             self.pad.clear_cursor()
         except RuntimeError:        # widgets already destroyed while the app is closing
             pass

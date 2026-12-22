@@ -20,6 +20,7 @@ from ui.navigation import NAV_ITEMS, Sidebar
 from ui.pages import MyProjectsPage
 from ui.settings_page import SettingsPage
 from ui.study import StudyPage
+from ui.study_results import StudyResultsPage
 from ui.templates_page import TemplatesPage
 from ui.welcome import WelcomePage
 from ui.room_selection import RoomSelectionPage
@@ -27,7 +28,7 @@ from ui.workspace import WorkspacePage
 
 
 PAGE_TITLES = {"welcome": "Welcome", "dashboard": "Dashboard", "projects": "My Projects", "templates": "Room Templates",
-               "furniture": "Furniture Library", "tutorial": "Gesture Tutorial", "study": "Usability Study",
+               "furniture": "Furniture Library", "tutorial": "Gesture Tutorial", "study": "Usability Study", "results": "Study Results",
                "settings": "Settings", "room_selection": "Choose a Room", "workspace": "3D Workspace"}
 
 
@@ -66,6 +67,7 @@ class MainWindow(QMainWindow):
             "furniture": library,
             "tutorial": GestureTutorialPage(),
             "study": StudyPage(),
+            "results": StudyResultsPage(),
             "settings": SettingsPage(),
         }
         for page in self.pages.values():
@@ -113,6 +115,8 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(page)
         self._current = key
         self.sidebar.setVisible(key != "welcome")      # the welcome screen uses the whole window
+        self.sidebar.set_compact(key == "workspace")   # icons only next to the 3D room
+        self.centralWidget().set_strength(1.0 if key == "welcome" else 0.38)
         self.sidebar.set_active(key)
         self.setWindowTitle(f"{PAGE_TITLES.get(key, key)} - {APP_NAME}")
         focus = self.focusWidget()
@@ -188,10 +192,12 @@ class MainWindow(QMainWindow):
 def main():
     fmt = QSurfaceFormat()
     fmt.setDepthBufferSize(24)
+    fmt.setStencilBufferSize(8)
     fmt.setSamples(4)
     QSurfaceFormat.setDefaultFormat(fmt)
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    theme.load_fonts()
     app.setStyleSheet(theme.stylesheet())
     window = MainWindow()
     window.show()

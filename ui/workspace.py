@@ -1,10 +1,10 @@
 """3D workspace page: room view + hand-tracking panel + furniture / save tools."""
 import json
 
-from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
+from PySide6.QtCore import QPointF, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
-                               QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
+                               QScrollArea, QVBoxLayout, QWidget)
 
 from core.furniture_catalog import CATALOG, PALETTE
 from core.project_store import ProjectStore
@@ -13,18 +13,18 @@ from core.settings import settings
 from tracking.fallback import FrameWatchdog, NO_IMAGE_TEXT, friendly, is_failure
 from tracking.hand_worker import HandWorker
 from ui.calibration import run_calibration
-from ui.components import Card, GradientButton, draw_focus_ring, make_label
+from ui.components import Card, GradientButton, HoverGrow, draw_focus_ring, make_label
 from ui import sound
 from ui.gl_view import RoomView
-from ui.theme import MUTED
+from ui.theme import MUTED, UI_SCALE
 
 
-class Swatch(QPushButton):
+class Swatch(HoverGrow, QPushButton):
     """Colour square with a check mark when it is the piece's current colour (not colour alone: also a tick)."""
     def __init__(self, name, rgb, parent=None):
         super().__init__(parent)
         self.rgb, self.selected_ = rgb, False
-        self.setFixedHeight(40)
+        self.setFixedHeight(46)
         self.setMinimumWidth(48)
         self.setToolTip(name)
         self.setAccessibleName(f"Colour {name}")
@@ -44,14 +44,14 @@ class Swatch(QPushButton):
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        r = self.grown(self.rect(), 3)
         r8, g8, b8 = (int(c * 255) for c in self.rgb)
         p.setBrush(QColor(r8, g8, b8))
-        p.setPen(QPen(QColor("#F1F5F9") if self.selected_ else QColor("#5B6B99"), 3 if self.selected_ else 1.5))
+        p.setPen(QPen(QColor("#F7F2FC") if self.selected_ else QColor("#7A5FA0"), 3 if self.selected_ else 1.5))
         p.drawRoundedRect(r, 9, 9)
         if self.selected_:
             lum = 0.299 * r8 + 0.587 * g8 + 0.114 * b8
-            p.setPen(QPen(QColor("#0B1020" if lum > 140 else "#FFFFFF"), 3, Qt.SolidLine, Qt.RoundCap))
+            p.setPen(QPen(QColor("#0B0614" if lum > 140 else "#FFFFFF"), 3, Qt.SolidLine, Qt.RoundCap))
             c = r.center()
             p.drawPolyline([QPointF(c.x() - 7, c.y()), QPointF(c.x() - 2, c.y() + 6), QPointF(c.x() + 8, c.y() - 6)])
         if self.hasFocus():
@@ -65,24 +65,17 @@ class WorkspacePage(QWidget):
         super().__init__(parent)
         self.store, self.project, self.worker = store, None, None
         self.active = False                     # a design (new, template or saved) is open
+        self._status = ""
         self._clean = ""                        # scene as last saved/opened, to detect unsaved changes
         QShortcut(QKeySequence.Save, self, activated=self.save)
 
         root = QHBoxLayout(self)
-        root.setContentsMargins(24, 20, 16, 20)
+        root.setContentsMargins(24, 18, 14, 20)
         root.setSpacing(18)
 
         left = QVBoxLayout()
-        left.setSpacing(12)
-        bar = QHBoxLayout()
-        back = GradientButton("← Dashboard", primary=False, height=36)
-        back.clicked.connect(lambda: self.navigate.emit("dashboard"))
-        self.title = make_label("Workspace", 22, 700)
-        bar.addWidget(back)
-        bar.addSpacing(8)
-        bar.addWidget(self.title)
-        bar.addStretch(1)
-        left.addLayout(bar)
+        left.setSpacing(14)
+        left.addLayout(self._top_bar())
         self.view = RoomView()
         self.view.setMinimumWidth(420)
         self.view.selection_changed.connect(lambda _i: self._update_selection())
@@ -96,12 +89,10 @@ class WorkspacePage(QWidget):
         self._break_timer.setInterval(60_000)
         self._break_timer.timeout.connect(self._break_tick)
         left.addWidget(self.view, 1)
-        left.addWidget(make_label("Click to select · drag to move · wheel to resize · right-drag to rotate · "
-                                  "F1 for every control", 12, 400, MUTED, True))
         root.addLayout(left, 1)
 
         side = QScrollArea()
-        side.setFixedWidth(312)
+        side.setFixedWidth(344 if UI_SCALE == 1 else 396)
         side.setWidgetResizable(True)
         side.setFrameShape(QFrame.NoFrame)
         side.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -113,7 +104,6 @@ class WorkspacePage(QWidget):
         col.setSpacing(16)
         col.addWidget(self._tracking_card())
         col.addWidget(self._context_card())
-        col.addWidget(self._save_card())
         col.addStretch(1)
         side.setWidget(inner)
         root.addWidget(side)
@@ -130,9 +120,8 @@ class WorkspacePage(QWidget):
         head.addStretch(1)
         self.state_chip = QLabel("Off")
         self.state_chip.setObjectName("Chip")
-        head.addWidget(self.state_chip)
-        self.collapse_btn = GradientButton("Hide", primary=False, height=36)
-        self.collapse_btn.setMinimumWidth(64)
+        head.addWidget(self.state_chip, 0, Qt.AlignVCenter)
+        self.collapse_btn = GradientButton("Hide", primary=False, height=42)
         self.collapse_btn.setToolTip("Collapse or expand this panel")
         self.collapse_btn.clicked.connect(self._toggle_collapse)
         head.addWidget(self.collapse_btn)
@@ -144,14 +133,14 @@ class WorkspacePage(QWidget):
         body.setSpacing(8)
         self.preview = QLabel("")
         self.preview.setAlignment(Qt.AlignCenter)
-        self.preview.setFixedSize(264, 198)
-        self.preview.setStyleSheet("background:#070B18;border-radius:10px;color:#A8B5C9;")
+        self.preview.setFixedSize(292, 219)
+        self.preview.setStyleSheet("background:#07040C;border-radius:10px;color:#BDAED0;")
         self.preview.hide()                                   # no empty black box while the camera is off
         body.addWidget(self.preview, 0, Qt.AlignHCenter)
         self.status = make_label(self.OFF_TEXT, 13, 400, MUTED, True)
-        self.mode = make_label("Gesture: -", 12, 600, "#8FB4FF")
+        self.mode = make_label("Gesture: -", 13, 600, "#DDB3FF")
         self.mode.hide()
-        self.track_btn = GradientButton("Enable hand tracking", height=42)
+        self.track_btn = GradientButton("Enable hand tracking", height=46, icon="camera")
         self.track_btn.clicked.connect(self._toggle_tracking)
         body.addWidget(self.status)
         body.addWidget(self.mode)
@@ -159,7 +148,7 @@ class WorkspacePage(QWidget):
         lay.addWidget(self.track_body)
         return card
 
-    OFF_TEXT = "Hand tracking is off. Your mouse and keyboard work for everything. Turn it on to use your webcam."
+    OFF_TEXT = "Mouse and keyboard work too. Video stays on this computer."
 
     def _toggle_collapse(self):
         show = self.track_body.isHidden()
@@ -175,22 +164,24 @@ class WorkspacePage(QWidget):
         lay.setSpacing(10)
         self.ctx_title = make_label("Furniture", 15, 700)
         lay.addWidget(self.ctx_title)
-        self.ctx_stack = QStackedWidget()
-        lay.addWidget(self.ctx_stack)
+        self.ctx_pages = []                       # [nothing selected, a piece is selected]: one is visible at a time
 
         # --- nothing selected
         empty = QWidget()
         el = QVBoxLayout(empty)
         el.setContentsMargins(0, 0, 0, 0)
         el.setSpacing(10)
-        self.sel_label = make_label("Nothing selected. Click a piece, or pinch it with your hand, to move, turn, "
-                                    "resize or recolour it.", 13, 400, MUTED, True)
+        self.sel_label = make_label("Click or pinch a piece to edit it.", 13, 400, MUTED, True)
         el.addWidget(self.sel_label)
-        add = GradientButton("+ Add furniture", height=42)
+        add = GradientButton("+ Add furniture", height=46)
         add.setToolTip("Open the furniture picker")
         add.clicked.connect(lambda: self.view.trigger("add"))
         el.addWidget(add)
-        self.ctx_stack.addWidget(empty)
+        self.mouse_help = make_label("Drag to move  ·  Wheel to resize\nRound handle to rotate  ·  F1 for help", 13, 400, MUTED,
+                                     True)
+        el.addWidget(self.mouse_help)
+        self.ctx_pages.append(empty)
+        lay.addWidget(empty)
 
         # --- a piece is selected
         sel = QWidget()
@@ -199,15 +190,15 @@ class WorkspacePage(QWidget):
         sl.setSpacing(8)
         self.sel_detail = make_label("", 12, 400, MUTED, True)
         sl.addWidget(self.sel_detail)
-        sl.addLayout(self._row("Move", [("←", "Move left", lambda: self.view.nudge(-1, 0)),
-                                        ("↑", "Move back", lambda: self.view.nudge(0, -1)),
-                                        ("↓", "Move forward", lambda: self.view.nudge(0, 1)),
-                                        ("→", "Move right", lambda: self.view.nudge(1, 0))]))
+        sl.addLayout(self._row("Move", [("left", "Move left", lambda: self.view.nudge(-1, 0)),
+                                        ("up", "Move back", lambda: self.view.nudge(0, -1)),
+                                        ("down", "Move forward", lambda: self.view.nudge(0, 1)),
+                                        ("right", "Move right", lambda: self.view.nudge(1, 0))]))
         sl.addLayout(self._row("Rotate", [("↺ 15°", "Rotate left 15 degrees (Shift+R)", lambda: self.view.step_rotate(-15)),
                                           ("↻ 15°", "Rotate right 15 degrees (R)", lambda: self.view.step_rotate(15))]))
-        sl.addLayout(self._row("Resize", [("−", "Smaller  ( [ )", lambda: self.view.step_scale(-0.1)),
-                                          ("+", "Bigger  ( ] )", lambda: self.view.step_scale(0.1))]))
-        sl.addWidget(make_label("Colour", 12, 600, MUTED))
+        sl.addLayout(self._row("Resize", [("minus", "Smaller  ( [ )", lambda: self.view.step_scale(-0.1)),
+                                          ("plus", "Bigger  ( ] )", lambda: self.view.step_scale(0.1))]))
+        sl.addWidget(make_label("Colour", 13, 600, MUTED))
         grid = QGridLayout()
         grid.setSpacing(6)
         self.swatches = []
@@ -219,53 +210,77 @@ class WorkspacePage(QWidget):
         sl.addLayout(grid)
         fin = QHBoxLayout()
         fin.setSpacing(6)
-        self.orig_btn = GradientButton("Original colour", primary=False, height=40)
+        self.orig_btn = GradientButton("Original", primary=False, height=42)
+        self.orig_btn.setToolTip("Back to the original colour")
+        self.orig_btn.setAccessibleName("Original colour")
         self.orig_btn.clicked.connect(lambda: self.view.set_color(None))
-        self.gloss_btn = GradientButton("Matte", primary=False, height=40)
+        self.gloss_btn = GradientButton("Matte", primary=False, height=42)
         self.gloss_btn.setToolTip("Switch between a matte and a glossy finish")
         self.gloss_btn.clicked.connect(self.view.toggle_gloss)
         fin.addWidget(self.orig_btn, 1)
         fin.addWidget(self.gloss_btn, 1)
         sl.addLayout(fin)
-        self.delete_btn = GradientButton("Delete  (Del)", primary=False, height=40, danger=True)
-        self.delete_btn.setToolTip("Remove this piece. Undo (Ctrl+Z) brings it back.")
+        self.delete_btn = GradientButton("Delete", primary=False, height=42, danger=True, icon="trash")
+        self.delete_btn.setToolTip("Remove this piece (Del). Undo (Ctrl+Z) brings it back.")
         self.delete_btn.clicked.connect(self.view.delete_selected)
         sl.addWidget(self.delete_btn)
-        self.ctx_stack.addWidget(sel)
+        self.ctx_pages.append(sel)
+        sel.hide()
+        lay.addWidget(sel)
         return card
 
     def _row(self, title, buttons):
         row = QHBoxLayout()
-        row.setSpacing(6)
-        label = make_label(title, 12, 600, MUTED)
-        label.setFixedWidth(52)
+        row.setSpacing(2)
+        label = make_label(title, 13, 600, MUTED)
+        label.setFixedWidth(64)
         row.addWidget(label)
         for text, tip, fn in buttons:
-            b = GradientButton(text, primary=False, height=40)
-            b.setMinimumWidth(48)
+            b = (GradientButton("", primary=False, height=42, icon=text) if text.isalpha()
+                 else GradientButton(text, primary=False, height=42))
+            b.setMinimumWidth(44)
             b.setToolTip(tip)
             b.setAccessibleName(tip)
             b.clicked.connect(fn)
             row.addWidget(b, 1)
         return row
 
-    def _save_card(self):
-        card = Card(radius=16, hover_glow=False)
-        lay = QVBoxLayout(card)
-        lay.setContentsMargins(16, 14, 16, 16)
-        lay.setSpacing(8)
-        lay.addWidget(make_label("Save design", 15, 700))
+    def _top_bar(self):
+        """Back, the project name (edit it in place), its saved state and Save."""
+        bar = QHBoxLayout()
+        bar.setSpacing(12)
+        back = GradientButton("Dashboard", primary=False, height=44, icon="left")
+        back.clicked.connect(lambda: self.navigate.emit("dashboard"))
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText("Project name")
-        self.name_edit.setStyleSheet("QLineEdit{background:#0E1428;border:1px solid #5B6B99;border-radius:10px;"
-                                     "padding:9px 12px;color:#F1F5F9;}QLineEdit:focus{border-color:#4F8CFF;}")
-        save = GradientButton("Save project", height=40)
+        self.name_edit.setAccessibleName("Project name")
+        self.name_edit.setToolTip("Project name - click to rename")
+        self.name_edit.setFixedHeight(round(48 * UI_SCALE))
+        self.name_edit.setMinimumWidth(170)
+        self.name_edit.setMaximumWidth(420)
+        self.save_status = make_label("", 13, 500, MUTED)
+        save = GradientButton("Save", height=44, icon="save")
+        save.setAccessibleName("Save project")
+        save.setToolTip("Save project (Ctrl+S)")
         save.clicked.connect(self.save)
-        self.save_status = make_label("", 12, 400, MUTED, True)
-        lay.addWidget(self.name_edit)
-        lay.addWidget(save)
-        lay.addWidget(self.save_status)
-        return card
+        bar.addWidget(back)
+        bar.addWidget(self.name_edit, 3)
+        bar.addWidget(self.save_status)
+        bar.addStretch(1)
+        bar.addWidget(save)
+        return bar
+
+    def _set_status(self, text, details="", error=False):
+        self._status = text
+        self.save_status.setText(text)
+        self.save_status.setToolTip(details)
+        color = "#FCA5A5" if error else MUTED
+        self.save_status.setStyleSheet(f"color:{color};font-size:{round(15 * UI_SCALE)}px;font-weight:500;background:transparent;")
+
+    def _refresh_status(self):
+        """'Saved' turns into 'Unsaved changes' as soon as the design differs from the file."""
+        if self.active and self._status in ("", "Saved", "Unsaved changes"):
+            self._set_status("Unsaved changes" if self.is_dirty() else "Saved")
 
     # ---- project handling -------------------------------------------------
     def has_design(self):
@@ -290,8 +305,8 @@ class WorkspacePage(QWidget):
         self.active = True
         self.view.set_scene(scene)
         self.name_edit.setText(name)
-        self.title.setText(f"{name} - new design")
-        self.save_status.setText("")
+        self.name_edit.setCursorPosition(0)
+        self._set_status("Not saved yet")
         self._mark_clean()
 
     def open_new(self, room_type):
@@ -299,8 +314,8 @@ class WorkspacePage(QWidget):
         self.project = None
         self.view.set_scene(Scene(room_type))
         self.name_edit.setText(f"My {room_type}")
-        self.title.setText(f"{room_type} - new design")
-        self.save_status.setText("")
+        self.name_edit.setCursorPosition(0)
+        self._set_status("Not saved yet")
         self._mark_clean()
 
     def open_project(self, project):
@@ -311,45 +326,45 @@ class WorkspacePage(QWidget):
         scene.room_type = project.room_type
         self.view.set_scene(scene)
         self.name_edit.setText(project.name)
-        self.title.setText(project.name)
-        self.save_status.setText("")
+        self.name_edit.setCursorPosition(0)
+        self._set_status("")
         self._mark_clean()
 
     def save(self):
         name = self.name_edit.text().strip() or "Untitled design"
         try:
             self.project = self.store.save(name, self.view.scene.to_dict(), self.project)
+            self.view.settle()
             frame = self.view.grabFramebuffer()
             if not frame.isNull():          # preview image for the dashboard card
                 frame.scaled(520, 260, Qt.KeepAspectRatioByExpanding,
                              Qt.SmoothTransformation).save(str(self.project.path.with_suffix(".png")))
-            self.title.setText(name)
             self._mark_clean()
-            self.save_status.setText("Saved. It now appears on your dashboard.")
+            self._set_status("Saved")
             self.view.overlay.toast(f"Saved \"{name}\"")
             sound.play("save")
         except OSError as exc:
-            self.save_status.setText(f"Could not save: {exc}")
+            self._set_status("Could not save", str(exc), error=True)
+            self.view.overlay.toast(f"Could not save: {exc}", 5000)
             sound.play("error")
 
     def _update_selection(self):
         it = self.view.selected
-        cur = 0 if it is None else 1
-        self.ctx_stack.setCurrentIndex(cur)
-        for idx in range(self.ctx_stack.count()):         # the card is only as tall as the page being shown
-            self.ctx_stack.widget(idx).setSizePolicy(QSizePolicy.Preferred,
-                                                     QSizePolicy.Preferred if idx == cur else QSizePolicy.Ignored)
-        self.ctx_stack.updateGeometry()
+        self.mouse_help.setVisible(settings.show_hints)
+        self._refresh_status()
+        for page, show in zip(self.ctx_pages, (it is None, it is not None)):
+            page.setVisible(show)
         if it is None:
             self.ctx_title.setText("Furniture")
             return
         names = {rgb: n for n, rgb in PALETTE}
         colour = names.get(it.color, "custom") if it.color else "original"
         self.ctx_title.setText(CATALOG[it.kind]["label"])
-        self.sel_detail.setText(f"Rotation {it.rotation:.0f}°  ·  size {it.scale:.2f}×  ·  {colour} colour")
+        self.sel_detail.setText(f"{it.rotation:.0f}°  ·  {it.scale:.2f}×  ·  {colour}")
+        self.sel_detail.setToolTip("Rotation, size and colour")
         for sw in self.swatches:
             sw.set_selected(it.color is not None and tuple(it.color) == tuple(sw.rgb))
-        self.gloss_btn.setText("Glossy finish: on" if it.glossy else "Matte finish")
+        self.gloss_btn.setText("Glossy" if it.glossy else "Matte")
 
     # ---- hand tracking ----------------------------------------------------------
     def _toggle_tracking(self):
@@ -393,7 +408,7 @@ class WorkspacePage(QWidget):
         if self.worker is None:
             return
         self._stop_tracking()
-        self.status.setStyleSheet("color:#FBBF24;font-size:13px;")
+        self.status.setStyleSheet("color:#FBBF24;font-size:15px;")
         self.status.setText(friendly(text))
         self.state_chip.setText("Unavailable")
         self.view.set_fallback("Hand tracking unavailable - the mouse works for everything")

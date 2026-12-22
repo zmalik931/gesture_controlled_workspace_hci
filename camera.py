@@ -6,8 +6,6 @@ import time
 import imageio_ffmpeg
 import numpy as np
 
-# Video format sent by the camera. MJPEG worked best on this laptop.
-# If the picture ever looks wrong, try [] (automatic) or ["-pixel_format", "yuyv422"].
 DEFAULT_FORMAT = ["-vcodec", "mjpeg"]
 
 
@@ -61,19 +59,58 @@ class FfmpegCamera:
         self._stop = False
         self._errors = []
 
-    def _build_cmd(self):
-        names = list_cameras(self._ffmpeg)
-        if not names:
-            raise RuntimeError("ffmpeg found no cameras.")
-        name = names[min(self.device, len(names) - 1)]
-        print("Using camera:", name)
-        return [self._ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "dshow",
-                *self.extra, "-video_size", f"{self.width}x{self.height}",
-                "-framerate", str(self.fps), "-i", f"video={name}",
-                "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+    def _build_cmd(self, name, video_format, ask_size):
+        cmd = [self._ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "dshow", *video_format]
+        if ask_size:
+            cmd += ["-video_size", f"{self.width}x{self.height}", "-framerate", str(self.fps)]
+        # "-vf scale" makes sure every frame has the size we expect, whatever the camera sends
+        return cmd + ["-i", f"video={name}", "-vf", f"scale={self.width}:{self.height}",
+                      "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
 
     def start(self, timeout=8.0):
-        cmd = self._build_cmd()
+        """Automatically detect and try available cameras and formats."""
+        names = list_cameras(self._ffmpeg)
+
+        if not names:
+            raise RuntimeError("No cameras found. Check camera connection and permissions.")
+
+        print("Available cameras:", names)
+
+        # Try the preferred device first, then all remaining cameras.
+        preferred = self.device if 0 <= self.device < len(names) else 0
+        camera_order = [preferred] + [i for i in range(len(names)) if i != preferred]
+
+        attempts = [
+            (self.extra, True),  # Preferred format and requested resolution
+            ([], True),          # Automatic format and requested resolution
+            ([], False),         # Camera's default settings
+        ]
+
+        errors = []
+
+        for camera_index in camera_order:
+            name = names[camera_index]
+            print(f"\nTrying camera {camera_index}: {name}")
+
+            for video_format, ask_size in attempts:
+                cmd = self._build_cmd(name, video_format, ask_size)
+                message = self._try_start(cmd, timeout)
+
+                if message is None:
+                    self.device = camera_index
+                    print("Camera started successfully:", name)
+                    return
+
+                errors.append(f"{name}: {message}")
+                print("Attempt failed:", message)
+
+        raise RuntimeError("Could not start any available camera.\n" + "\n".join(errors[-10:]))
+
+    def _try_start(self, cmd, timeout):
+        """Return None when frames arrive, otherwise ffmpeg's error text."""
+        self._stop = False
+        self._frame = None
+        self._errors = []
         self._proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -86,13 +123,14 @@ class FfmpegCamera:
         end = time.time() + timeout
         while time.time() < end:
             if self._frame is not None:
-                return
+                return None
             if self._proc.poll() is not None:
                 break
             time.sleep(0.05)
-        message = " ".join(self._errors[-5:]) or "no frames received"
         self.stop()
-        raise RuntimeError("Camera did not start: " + message)
+        self._thread.join(timeout=2)
+        self._err_thread.join(timeout=2)
+        return " ".join(self._errors[-5:]) or "no frames received"
 
     def _read_frames(self):
         size = self.width * self.height * 3

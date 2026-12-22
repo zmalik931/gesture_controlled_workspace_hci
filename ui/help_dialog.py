@@ -4,9 +4,10 @@ Heuristic 10 (help and documentation): short, task-based, searchable by scanning
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
 
+from core.app_info import APP_NAME, APP_VERSION
 from core.gestures import GESTURES
 from ui.components import GradientButton, IconBadge, make_label
-from ui.theme import ELECTRIC, FOCUS, MUTED
+from ui.theme import MUTED
 
 SHORTCUTS = [
     ("Alt + 1 … 7", "Go to Dashboard, My Projects, Templates, Library, Tutorial, Study, Settings"),
@@ -29,6 +30,7 @@ MOUSE = [
     ("Click", "Select a piece of furniture, or press a button"),
     ("Drag a piece", "Move it across the floor (it stops at walls and other furniture)"),
     ("Mouse wheel", "Resize the selected piece (or zoom when nothing is selected)"),
+    ("Round handle", "Drag it left or right to rotate the selected piece, or click the 15° buttons beside it"),
     ("Right-drag", "Rotate the selected piece"),
     ("Drag empty space", "Turn the camera around the room"),
 ]
@@ -60,9 +62,9 @@ class HelpDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Help - GESTURA")
         self.setModal(True)
-        self.resize(760, 640)
+        self.resize(900, 700)
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(24, 20, 24, 20)
+        outer.setContentsMargins(32, 26, 32, 24)
         outer.setSpacing(12)
         outer.addWidget(make_label("Help", 24, 700))
         outer.addWidget(make_label("Everything you can do with your hands can also be done with the mouse and "
@@ -81,7 +83,7 @@ class HelpDialog(QDialog):
         for g in GESTURES:
             row = QHBoxLayout()
             row.setSpacing(14)
-            row.addWidget(IconBadge(g["icon"], 44), 0, Qt.AlignTop)
+            row.addWidget(IconBadge(g["icon"], 48), 0, Qt.AlignTop)
             col = QVBoxLayout()
             col.setSpacing(1)
             col.addWidget(make_label(f"{g['title']} - {g['short'].lower()}", 14, 600))
@@ -103,8 +105,8 @@ class HelpDialog(QDialog):
         for keys, what in MOUSE:
             row = QHBoxLayout()
             row.setSpacing(14)
-            k = make_label(keys, 13, 700, "#FDE68A")
-            k.setFixedWidth(170)
+            k = make_label(keys, 13, 700, "#F0B8FF")
+            k.setFixedWidth(230)
             row.addWidget(k, 0, Qt.AlignTop)
             row.addWidget(make_label(what, 13, 400, MUTED, True), 1)
             lay.addLayout(row)
@@ -113,8 +115,8 @@ class HelpDialog(QDialog):
         for keys, what in SHORTCUTS:
             row = QHBoxLayout()
             row.setSpacing(14)
-            k = make_label(keys, 13, 700, "#FDE68A")
-            k.setFixedWidth(170)
+            k = make_label(keys, 13, 700, "#F0B8FF")
+            k.setFixedWidth(230)
             row.addWidget(k, 0, Qt.AlignTop)
             row.addWidget(make_label(what, 13, 400, MUTED, True), 1)
             lay.addLayout(row)
@@ -134,6 +136,7 @@ class HelpDialog(QDialog):
                                  "study_logs folder next to the app. The adaptive assistant keeps only numbers and counts in profile.json "
                                  "(see Settings → Intelligent assistance → See what GESTURA has learned), and you can "
                                  "erase them at any time.", 13, 400, MUTED, True))
+        lay.addWidget(make_label(f"{APP_NAME} version {APP_VERSION}", 13, 400, MUTED))
         lay.addStretch(1)
         scroll.setWidget(inner)
         outer.addWidget(scroll, 1)
@@ -145,6 +148,6 @@ class HelpDialog(QDialog):
 
     @staticmethod
     def _heading(text):
-        lbl = make_label(text, 17, 700, "#C7D8FF")
+        lbl = make_label(text, 17, 700, "#EBD3FF")
         lbl.setContentsMargins(0, 10, 0, 2)
         return lbl

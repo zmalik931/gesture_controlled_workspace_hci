@@ -1,16 +1,12 @@
 """Furniture Library: cards for every item in the built-in catalog, with a live preview and an Add button."""
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from core.furniture_catalog import CATALOG, half_extents
 from ui.components import Card, FlowGrid, GradientButton, ScrollPage, make_label
 from ui.furniture_preview import draw_item
 from ui.theme import MUTED
-
-CHIP = ("QPushButton{background:rgba(79,140,255,%d);border:1px solid %s;color:#E2E8F0;border-radius:14px;"
-        "padding:5px 14px;font-weight:600;}QPushButton:hover{border-color:#4F8CFF;}"
-        "QPushButton:focus{border:2px solid #FACC15;}")
 
 
 class PreviewBox(QWidget):
@@ -33,7 +29,6 @@ class FurnitureLibraryPage(ScrollPage):
 
     def __init__(self, parent=None):
         super().__init__("Furniture Library", show_search=True, parent=parent,
-                         subtitle="Browse the built-in pieces, then add one to a room.",
                          search_placeholder="Search furniture...")
         self.category = "All"
         self.header.search.textChanged.connect(lambda _t: self._rebuild())
@@ -44,22 +39,17 @@ class FurnitureLibraryPage(ScrollPage):
         self.chip_row.setSpacing(8)
         self.chips = {}
         for cat in ["All"] + sorted({i["category"] for i in CATALOG.values()}):
-            b = QPushButton(cat)
-            b.setCursor(Qt.PointingHandCursor)
-            b.setFocusPolicy(Qt.TabFocus)
-            b.setMinimumHeight(40)
+            b = GradientButton(cat, primary=False, height=42)
             b.setAccessibleName(f"Show {cat} furniture")
             b.clicked.connect(lambda _=False, c=cat: self._set_category(c))
             self.chips[cat] = b
             self.chip_row.addWidget(b)
         self.chip_row.addStretch(1)
         self.body.addLayout(self.chip_row)
-        self.grid = FlowGrid(min_item=230, spacing=16)
+        self.grid = FlowGrid(min_item=230, spacing=20)
         self.body.addWidget(self.grid)
         self.empty = make_label("Nothing matches your search.", 14, 400, MUTED)
         self.body.addWidget(self.empty)
-        self.body.addWidget(make_label("Importing your own 3D model files (.obj, .glb) is not implemented yet - these "
-                                       "are the built-in pieces.", 12, 400, MUTED, True))
         self.body.addStretch(1)
         self._rebuild()
 
@@ -78,7 +68,8 @@ class FurnitureLibraryPage(ScrollPage):
 
     def _rebuild(self):
         for c, b in self.chips.items():
-            b.setStyleSheet(CHIP % ((90, "#4F8CFF") if c == self.category else (22, "#5B6B99")))
+            b.primary = c == self.category
+            b.update()
         query = self.header.search.edit.text().strip().lower()
         cards = []
         for kind, info in CATALOG.items():
@@ -94,15 +85,16 @@ class FurnitureLibraryPage(ScrollPage):
         hx, h, hz = half_extents(kind)
         card = Card(radius=16, hover_glow=False)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setContentsMargins(16, 16, 16, 14)
         lay.setSpacing(6)
         lay.addWidget(PreviewBox(kind))
-        lay.addWidget(make_label(info["label"], 15, 700))
-        lay.addWidget(make_label(info["category"], 11, 600, "#C4B5FD"))
-        lay.addWidget(make_label(info["blurb"], 12, 400, MUTED, True))
-        lay.addWidget(make_label(f"{2 * hx:.1f} × {2 * hz:.1f} × {h:.1f}  (W × D × H, room units)",
-                                 12, 400, MUTED, True))
-        btn = GradientButton("Add to room", height=36)
+        lay.addWidget(make_label(info["label"], 16, 700))
+        size = make_label(f"W {2 * hx:.1f}   D {2 * hz:.1f}   H {h:.1f}", 13, 500, MUTED)
+        size.setToolTip("Width, depth and height in room units")
+        lay.addWidget(size)
+        card.setToolTip(f"{info['blurb']}  ({info['category']})")
+        btn = GradientButton("Add to room", height=42)
+        btn.setAccessibleDescription(f"{info['label']}: {info['blurb']}")
         btn.clicked.connect(lambda _=False, k=kind: self.add_requested.emit(k))
         lay.addWidget(btn)
         return card
