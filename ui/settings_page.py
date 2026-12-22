@@ -62,9 +62,9 @@ class SettingsPage(ScrollPage):
         self.checks = {}
 
         gestures = self._card("Gestures", [
-            SliderRow("pinch_on", "Pinch strictness", "How close thumb and finger must be to count as a pinch. "
+            SliderRow("pinch_on", "Pinch sensitivity", "How close thumb and finger must be to count as a pinch. "
                       "Raise it if pinching is hard to trigger; lower it if it triggers by accident.",
-                      "{:.2f}", "strict", "easy"),
+                      "{:.2f}", "low", "high"),
             SliderRow("cursor_smooth", "Cursor smoothing", "Low = steady but slower cursor. High = fast but shakier.",
                       "{:.2f}", "smooth", "responsive"),
             SliderRow("cursor_margin", "Reach margin", "Lets you reach the screen edges without stretching your arm "
@@ -108,6 +108,8 @@ class SettingsPage(ScrollPage):
         app = self._card("Application", [
             self._check("show_hints", "Show hints in the workspace"),
             self._check("show_welcome", "Show the welcome screen at start"),
+            self._check("autosave", "Autosave saved projects every minute",
+                        "A project you have saved once is saved again every minute while it changes"),
         ])
 
         # one topic at a time: tabs on top, at most two columns of cards below
@@ -173,6 +175,9 @@ class SettingsPage(ScrollPage):
             self._check("adaptive_pinch", "Tune pinch to my hand"),
             self._check("adaptive_smoothing", "Steady the cursor when my arm is tired"),
             self._check("wellbeing_tips", "Suggest breaks and help"),
+            self._check("calm_mode", "Ease up when I seem stuck",
+                        "After repeated misses or blocked moves, grabbing is made easier for one minute. "
+                        "Decided from how you use gestures - never from your face."),
             self._check("adaptive_hints", "Hide hints for gestures I know"),
         ])
         btn = GradientButton("See what GESTURA has learned", primary=False, height=42)

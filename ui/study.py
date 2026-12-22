@@ -245,10 +245,12 @@ class StudyPage(ScrollPage):
         self.running = False
         self.sus_groups = []
 
-        self.intro = make_label("Alternate which input goes first. Results are saved in the study_logs folder.",
-                                13, 400, MUTED, True)
-        self.intro.setToolTip("Run this with real participants (aim for 8-12). Alternating the order stops practice "
-                              "from biasing the result.")
+        self.intro = make_label("Enter a participant ID: GESTURA picks which input goes first. Results are saved "
+                                "in the study_logs folder.", 13, 400, MUTED, True)
+        self.intro.setToolTip("Run this with real participants (aim for 8-12). Odd numbers start with hand gestures, "
+                              "even numbers with the mouse (counterbalancing), so practice does not bias the result.")
+        self.practice = False
+        self._done = {}                              # participant -> conditions already finished
         self.body.addWidget(self.intro)
         self.session_line = make_label("", 13, 600, "#DDB3FF", True)   # replaces the setup box while a session runs
         self.session_line.hide()
@@ -300,7 +302,11 @@ class StudyPage(ScrollPage):
         self.assist_box.addItem("Assistance off", False)
         self.assist_box.addItem("Assistance on", True)
         self.assist_box.currentIndexChanged.connect(self._set_assist)
+        self.order_label = make_label("", 13, 600, "#DDB3FF", True)
+        self.pid.textChanged.connect(self._suggest_order)
+        self.condition.activated.connect(lambda _i: setattr(self, "_manual_condition", True))
         lay.addWidget(self.pid)
+        lay.addWidget(self.order_label)
         lay.addWidget(self.condition)
         lay.addWidget(self.assist_box)
         self.consent = QCheckBox("I agree to take part")
@@ -348,7 +354,12 @@ class StudyPage(ScrollPage):
         self.skip_btn = GradientButton("Give up on this task", primary=False, height=42)
         self.skip_btn.clicked.connect(self._skip)
         self.skip_btn.hide()
+        self.practice_btn = GradientButton("Practice first (not recorded)", primary=False, height=42)
+        self.practice_btn.setToolTip("A short warm-up with the combined task. Nothing is saved, so first-try "
+                                     "learning does not count against the input being tested.")
+        self.practice_btn.clicked.connect(lambda: self._start_task(practice=True))
         row.addWidget(self.start_btn)
+        row.addWidget(self.practice_btn)
         row.addWidget(self.skip_btn)
         lay.addWidget(self.task_title)
         lay.addWidget(self.task_text)
@@ -400,6 +411,36 @@ class StudyPage(ScrollPage):
     def _mode(self):
         return self.condition.currentData()
 
+    # ---- counterbalancing -------------------------------------------------------------------------
+    @staticmethod
+    def _number(pid):
+        digits = "".join(ch for ch in pid if ch.isdigit())
+        return int(digits) if digits else None
+
+    def _order(self, pid):
+        n = self._number(pid)
+        if n is None:
+            return None
+        return ("gesture", "mouse") if n % 2 else ("mouse", "gesture")
+
+    def _suggest_order(self, _text=""):
+        pid = self.pid.text().strip()
+        order = self._order(pid)
+        if order is None:
+            self.order_label.setText("")
+            return
+        done = self._done.get(pid, set())
+        nxt = next((c for c in order if c not in done), None)
+        names = {"gesture": "Hand gestures", "mouse": "Mouse"}
+        if nxt is None:
+            self.order_label.setText(f"{pid} has finished both inputs.")
+            return
+        step = "first" if not done else "next"
+        self.order_label.setText(f"Order for {pid}: {names[order[0]]}, then {names[order[1]]}. "
+                                 f"Now: {names[nxt]} ({step}).")
+        if not getattr(self, "_manual_condition", False):
+            self.condition.setCurrentIndex(self.condition.findData(nxt))
+
     def _set_condition(self):
         self.pad.input_mode = self._mode()
         self.camera_card.setVisible(self._mode() == "gesture")
@@ -419,7 +460,7 @@ class StudyPage(ScrollPage):
         self.task_text.setText(text)
         self.start_btn.setText(f"Start task {i + 1}")
 
-    def _start_task(self):
+    def _start_task(self, practice=False):
         if not self.pid.text().strip():
             self.results.setText("Enter a participant ID first.")
             return
@@ -430,8 +471,12 @@ class StudyPage(ScrollPage):
             self.results.setText("Start the camera first (gesture condition).")
             return
         self.results.setText("")
-        self.task_index += 1
-        name, need, target, text = TASKS[self.task_index]
+        self.practice = practice
+        if practice:
+            name, need, target, text = TASKS[-1]
+        else:
+            self.task_index += 1
+            name, need, target, text = TASKS[self.task_index]
         self.running = True
         self.pid.setEnabled(False)
         self.condition.setEnabled(False)
@@ -446,8 +491,13 @@ class StudyPage(ScrollPage):
         self.session_line.show()
         self.scroll.verticalScrollBar().setValue(0)
         self.start_btn.hide()
+        self.practice_btn.hide()
+        self.skip_btn.setText("End practice" if practice else "Give up on this task")
         self.skip_btn.show()
         self._show_task_text()
+        if practice:
+            self.task_title.setText("Practice (not recorded)")
+            self.task_text.setText(text + "  Take your time - nothing is saved.")
         self.pad.start_task(target, need)
         self.log.start()
         self.clock.start()
@@ -470,6 +520,16 @@ class StudyPage(ScrollPage):
             return
         self.clock.stop()
         self.running = False
+        if self.practice:                            # warm-up: nothing is saved
+            self.practice = False
+            self.clock_label.setText("")
+            self.results.setText("Practice finished. Start task 1 when the participant is ready.")
+            self.skip_btn.hide()
+            self.start_btn.show()
+            self.practice_btn.setVisible(self.task_index < 0)
+            self._show_task_text()
+            return
+        self.practice_btn.hide()
         name = TASKS[self.task_index][0]
         r = self.log.finish(self.pid.text().strip(), self._mode(), name, completed, self._assist_label())
         try:
@@ -505,6 +565,9 @@ class StudyPage(ScrollPage):
         self.sus_result.setStyleSheet(f"color:{GREEN};")
         print(f"[study] {self.pid.text().strip()} {self._mode()} SUS = {score:.1f} ({sus_label(score)})")   # researcher only
         self.sus_result.setText("Thank you! Your answers have been saved.")
+        pid = self.pid.text().strip()
+        self._done.setdefault(pid, set()).add(self._mode())
+        self._manual_condition = False
         self.setup_card.show()
         self.left_column.show()
         self.intro.show()
@@ -521,7 +584,9 @@ class StudyPage(ScrollPage):
         self.assist_box.setEnabled(True)
         self.consent.setEnabled(True)
         self.start_btn.show()
+        self.practice_btn.show()
         self._show_task_text()
+        self._suggest_order()
         self.sus_btn.setText("Save answers")
 
     def _open_folder(self):

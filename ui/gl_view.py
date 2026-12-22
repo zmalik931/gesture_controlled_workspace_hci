@@ -26,12 +26,29 @@ from core.settings import settings
 from ui.icons import draw_icon
 from ui.textures import load_textures
 from ui.theme import MAGENTA, VIOLET, font
-from tracking.adaptive import Adaptation, Assistant
+from tracking.adaptive import CALM_REACH, CALM_STICKY, Adaptation, Assistant
 from ui import sound
 
 ROT_SNAP = 15.0
 DARK_BRIGHTNESS = 55
 LAMP = (1.0, 6.0, 1.5)            # the fixed main light (x, height, z)
+# Each room type has its own look, so the choice on "Choose a Room" is visible (wall, floor, rug, window).
+ROOM_STYLES = {
+    "Living Room": dict(wall=(0.83, 0.79, 0.89), side=(0.79, 0.74, 0.86), floor=(0.68, 0.47, 0.29),
+                        rug=(0.56, 0.32, 0.70), window=(0.86, 0.76, 0.98)),
+    "Bedroom":     dict(wall=(0.90, 0.78, 0.80), side=(0.86, 0.73, 0.76), floor=(0.80, 0.64, 0.46),
+                        rug=(0.92, 0.86, 0.80), window=(0.98, 0.84, 0.86)),
+    "Office":      dict(wall=(0.72, 0.76, 0.82), side=(0.67, 0.71, 0.78), floor=(0.42, 0.35, 0.32),
+                        rug=(0.30, 0.33, 0.40), window=(0.80, 0.88, 0.98)),
+    "Blank Room":  dict(wall=(0.86, 0.86, 0.86), side=(0.81, 0.81, 0.82), floor=(0.62, 0.60, 0.58),
+                        rug=None, window=(0.88, 0.90, 0.94)),
+}
+
+
+def room_style(room_type):
+    return ROOM_STYLES.get(room_type, ROOM_STYLES["Living Room"])
+
+
 SHADOW_Y = 0.028                  # just above the floor and the rug
 SHADOW_REACH = 0.13               # shadow length grows by this much per unit of distance from the lamp
 SHADOW_MAX = 0.60                 # longest shadow = this x the height of the furniture
@@ -869,13 +886,14 @@ class RoomView(QOpenGLWidget):
         if motion is not None:
             speed = math.hypot(*motion)
             if speed > 120:                                          # moving on purpose, not resting
-                ahead = min(ASSIST_PIXELS * 4, speed * REACH_SECONDS)
+                ahead = min(self._assist_px() * 4, speed * REACH_SECONDS)
                 ux, uy = motion[0] / speed, motion[1] / speed
                 for f in (0.25, 0.5, 0.75, 1.0):
                     item = self.pick((ndc[0] + 2 * ux * ahead * f / w, ndc[1] - 2 * uy * ahead * f / h))
                     if item is not None:
                         return item, "reach"
-        for radius in (ASSIST_PIXELS / 3, ASSIST_PIXELS * 2 / 3, ASSIST_PIXELS):   # nearest ring first
+        reach = self._assist_px()
+        for radius in (reach / 3, reach * 2 / 3, reach):                        # nearest ring first
             for step in range(8):
                 a = step * math.pi / 4
                 item = self.pick((ndc[0] + 2 * radius * math.cos(a) / w, ndc[1] + 2 * radius * math.sin(a) / h))
@@ -1001,6 +1019,16 @@ class RoomView(QOpenGLWidget):
 
     # ---- toolbar -------------------------------------------------------------------------
     # ---- adaptive assistant -----------------------------------------------------------------------
+    def _calm(self):
+        """Calm mode: the assistant noticed frustration and is making grabbing easier for a minute."""
+        return self.overlay.tracking and self.assist.calm_active()
+
+    def _assist_px(self):
+        return ASSIST_PIXELS * (CALM_REACH if self._calm() else 1.0)
+
+    def _assisting(self):
+        return self.target_assist or self._calm()
+
     def _assist_event(self, name, **info):
         if self.overlay.tracking:                       # it learns from gesture use only
             self._assist(self.assist.event(name, **info))
@@ -1225,6 +1253,8 @@ class RoomView(QOpenGLWidget):
         """One short line saying what the hand is doing (shown in the status chip)."""
         it = self.selected
         name = CATALOG[it.kind]["label"].lower() if it else ""
+        if self._calm() and gf.state == "idle":
+            return f"Calm mode  ·  grabbing is easier for {self.assist.calm_left():.0f} s"
         if self._turn is not None and it:
             return f"Turning {name}  ·  {it.rotation:.0f}°  ·  move left or right"
         if gf.mode == "pinch":
@@ -1287,8 +1317,14 @@ class RoomView(QOpenGLWidget):
         self._track_motion(pos)
         over_button = pos is not None and self.overlay.button_at(pos) is not None
         self._update_hover(self._ndc(pos) if (pos is not None and gf.mode == "idle" and not over_button
-                                              and not gf.paused) else None, assist=self.target_assist)
+                                              and not gf.paused) else None, assist=self._assisting())
+        was_calm = getattr(self, "_was_calm", False)
         self._assist(self.assist.observe(gf))
+        calm = self._calm()
+        if was_calm and not calm:
+            self.overlay.toast("Calm mode ended - assistance is back to normal", 2200)
+        self._was_calm = calm
+        self.overlay.assist_ring = self._assist_px() if self._assisting() else 0
         self._in_gesture = {"pinch": "move" if self._turn is None else "rotate", "rotate": "rotate", "resize": "resize"}.get(gf.mode)
         self.overlay.hint = self.assist.hint(gf.state, self.selected is not None, self._drag is not None) or ""
 
@@ -1308,8 +1344,8 @@ class RoomView(QOpenGLWidget):
             if self._drag is not None:
                 self._assist_event("move_done", moved=self._drag_moved)
             self.end_drag()
-        if gf.pinch_ended and not gf.resize_started and self.target_assist and self._drag is not None:
-            self._sticky_until = time.monotonic() + STICKY_SECONDS            # sticky grab: keep holding for a moment
+        if gf.pinch_ended and not gf.resize_started and self._assisting() and self._drag is not None:
+            self._sticky_until = time.monotonic() + STICKY_SECONDS * (CALM_STICKY if self._calm() else 1.0)           # sticky grab: keep holding for a moment
         elif gf.pinch_ended or gf.resize_started:
             if self._drag is not None:
                 self._assist_event("move_done", moved=self._drag_moved)
@@ -1345,7 +1381,7 @@ class RoomView(QOpenGLWidget):
                     if hit is not None:
                         self._drag = (item, item.x - hit[0], item.z - hit[2])
                 else:
-                    self._assist_event("grab" if self.begin_drag(self._ndc(pos), assist=self.target_assist) else "miss")
+                    self._assist_event("grab" if self.begin_drag(self._ndc(pos), assist=self._assisting()) else "miss")
             elif self._turn is not None:
                 self.turn_to(pos.x())
             elif self._repeat_at is not None:              # still pinching a 15 degree button: turn further
@@ -1454,21 +1490,24 @@ class RoomView(QOpenGLWidget):
         glDisable(GL_TEXTURE_2D)
 
     def _draw_room(self):
-        self._box(0, -0.03, 0, 8.0, 0.04, 6.0, (0.45, 0.31, 0.19))          # floor slab (top at y = -0.01)
+        st = room_style(getattr(self.scene, "room_type", ""))
+        dim = lambda c, k: tuple(v * k for v in c)
+        self._box(0, -0.03, 0, 8.0, 0.04, 6.0, dim(st["floor"], 0.66))       # floor slab (top at y = -0.01)
         self._textured_quad("wood", ((-4, 0, 3), (4, 0, 3), (4, 0, -3), (-4, 0, -3)), (0, 1, 0),
-                            (0.68, 0.47, 0.29), (2, 1.5))
-        self._box(0, 1.5, -3.05, 8.2, 3.0, 0.1, (0.80, 0.76, 0.85))         # back wall
+                            st["floor"], (2, 1.5))
+        self._box(0, 1.5, -3.05, 8.2, 3.0, 0.1, dim(st["wall"], 0.96))      # back wall
         self._textured_quad("plaster", ((-4, 0, -2.999), (4, 0, -2.999), (4, 3, -2.999), (-4, 3, -2.999)),
-                            (0, 0, 1), (0.83, 0.79, 0.89), (4, 1.5))
-        self._box(-4.05, 1.5, 0, 0.1, 3.0, 6.1, (0.76, 0.71, 0.82))         # left wall
+                            (0, 0, 1), st["wall"], (4, 1.5))
+        self._box(-4.05, 1.5, 0, 0.1, 3.0, 6.1, dim(st["side"], 0.96))      # left wall
         self._textured_quad("plaster", ((-3.999, 0, 3), (-3.999, 0, -3), (-3.999, 3, -3), (-3.999, 3, 3)),
-                            (1, 0, 0), (0.79, 0.74, 0.86), (3, 1.5))
+                            (1, 0, 0), st["side"], (3, 1.5))
         self._box(0, 0.06, -2.97, 8.0, 0.12, 0.06, (0.95, 0.94, 0.92))
         self._box(-3.97, 0.06, 0, 0.06, 0.12, 6.0, (0.95, 0.94, 0.92))
-        self._box(-1.6, 1.75, -2.98, 1.7, 1.2, 0.05, (0.86, 0.76, 0.98))   # window
-        self._box(0, 0.012, 0.6, 3.4, 0.024, 2.2, (0.48, 0.28, 0.60))       # rug
-        self._textured_quad("fabric", ((-1.7, 0.025, 1.7), (1.7, 0.025, 1.7), (1.7, 0.025, -0.5),
-                                       (-1.7, 0.025, -0.5)), (0, 1, 0), (0.56, 0.32, 0.70), (4, 2.5))
+        self._box(-1.6, 1.75, -2.98, 1.7, 1.2, 0.05, st["window"])          # window
+        if st["rug"] is not None:
+            self._box(0, 0.012, 0.6, 3.4, 0.024, 2.2, dim(st["rug"], 0.86))  # rug
+            self._textured_quad("fabric", ((-1.7, 0.025, 1.7), (1.7, 0.025, 1.7), (1.7, 0.025, -0.5),
+                                           (-1.7, 0.025, -0.5)), (0, 1, 0), st["rug"], (4, 2.5))
 
     def _draw_shadows(self):
         """Soft shadows that follow each piece: they point away from the lamp, are short close to it and

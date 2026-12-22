@@ -2,6 +2,8 @@
 
 Reads study_logs/tasks.csv and study_logs/sus.csv, shows averages, a chart and the raw tables,
 and exports a summary CSV or a printable HTML report (open it in the browser, then Print > Save as PDF)."""
+import hashlib
+import time
 import csv
 import html
 from datetime import datetime
@@ -17,7 +19,10 @@ from core.study_log import DIR
 from ui.components import Card, GradientButton, ScrollPage, make_label
 from ui.theme import MUTED, font
 
-ADMIN_PASSWORD = "123"           # change it here
+# Only a hash of the admin password is kept in the code. Default password: Gestura@2026
+# To change it:  python -c "import hashlib; print(hashlib.sha256(b'NEW PASSWORD').hexdigest())"
+ADMIN_HASH = "51aee454fd3a062825cf77d2d2a63342d3cd9dfedb11a3dcb62963ffc171d157"
+LOCK_AFTER, LOCK_SECONDS = 5, 30            # after 5 wrong tries, wait 30 seconds
 TASK_NAMES = ["Move", "Rotate", "Resize", "Combined"]
 CONDITIONS = [("gesture", "off"), ("gesture", "on"), ("mouse", "off"), ("mouse", "on")]
 COLORS = {("gesture", "off"): "#E0B3FF", ("gesture", "on"): "#9B4DFF",
@@ -352,13 +357,24 @@ class StudyResultsPage(ScrollPage):
         self.delete_box.hide()
 
     def _unlock(self):
-        if self.password.text() == ADMIN_PASSWORD:
+        now = time.monotonic()
+        if now < getattr(self, "_locked_until", 0.0):
+            self.message.setText(f"Too many wrong tries. Wait {self._locked_until - now:.0f} s.")
+            return
+        if hashlib.sha256(self.password.text().encode("utf-8")).hexdigest() == ADMIN_HASH:
+            self._fails = 0
+            self.password.clear()
             self.unlocked = True
             self.lock_card.hide()
             self.content.show()
             self.refresh()
         else:
-            self.message.setText("Wrong password.")
+            self._fails = getattr(self, "_fails", 0) + 1
+            if self._fails >= LOCK_AFTER:
+                self._fails, self._locked_until = 0, now + LOCK_SECONDS
+                self.message.setText(f"Too many wrong tries. Wait {LOCK_SECONDS} s.")
+            else:
+                self.message.setText("Wrong password.")
             self.password.selectAll()
 
     def hideEvent(self, e):

@@ -46,7 +46,7 @@ CAMERA_FIXES = [
 
 INTERACTION_FIXES = [
     ("Pinching is hard (or happens by accident)", "GESTURA adjusts this for you as you work. You can also run "
-                                                  "Settings → Calibration, or change Pinch strictness."),
+                                                  "Settings → Calibration, or change Pinch sensitivity."),
     ("A card says GESTURA adapted to me", "The assistant changed a setting and says why. Press Undo if you prefer "
                                           "the old value - it will not change that setting again this session."),
     ("The cursor shakes", "Lower Cursor smoothing in Settings, or turn on Snap to grid."),

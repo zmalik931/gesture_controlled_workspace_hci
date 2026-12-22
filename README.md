@@ -19,18 +19,28 @@ While hand tracking is on, GESTURA learns from how you use it (`tracking/adaptiv
 
 | Part | Kind | What it does |
 |---|---|---|
-| Pinch adapter | Adaptive | Tunes pinch strictness to your hand. Near misses (fingers almost close enough, then open) make it easier; brief pinches on empty space, or undoing a move straight away, make it stricter. Small, rate-limited steps, bounded by what was measured about your hand. |
+| Pinch adapter | Adaptive | Tunes pinch sensitivity to your hand. Near misses (fingers almost close enough, then open) make it easier; brief pinches on empty space, or undoing a move straight away, make it stricter. Small, rate-limited steps, bounded by what was measured about your hand. |
 | Fatigue monitor | Affective | Estimates arm fatigue from your wrist slowly dropping, fingertip tremor rising compared with the start of the session, time with your arm raised and missed grabs. When you seem tired it steadies the cursor, suggests a break, then offers dwell-click. After you rest, the cursor speed comes back. |
-| Frustration monitor | Affective | Repeated blocked moves, missed grabs and undos in a short time trigger help for the gesture that is causing trouble. |
+| Frustration monitor | Affective | Repeated blocked moves, missed grabs and undos in a short time trigger help for the gesture that is causing trouble, and switch on **calm mode** for one minute: grabbing reaches further and a slipping pinch is forgiven for longer. The status chip counts down; Undo or the *Ease up when I seem stuck* setting turns it off. Emotion is inferred from behaviour only, never from the face. |
+| Target assistance | Predictive | Predicts the piece you are reaching for from the direction and speed of your hand, forgives a brief slip, pulls pieces flush to walls and clicks rotation into place at 45° steps. |
 | Mastery tracker | Adaptive | Counts successes and misses per gesture across sessions. Hints fade once a gesture is mastered and come back if it starts failing. |
 
 Design rules (mixed initiative: the assistant suggests, you decide):
 - It never changes your design, only interaction settings and tips.
 - Every change is shown with its reason and an **Undo** button (pinch it, click it or dwell on it).
 - If you undo a change, or set that value yourself, it stops adjusting that setting for the session.
-- Each part can be switched off in **Settings → Intelligent assistance**.
+- Each part can be switched off in **Settings → Assistance**.
 - What it learns is stored only on this computer in `profile.json` (numbers and counts, never images).
   **Settings → See what GESTURA has learned** shows all of it and can erase it.
+
+## Other HCI safeguards
+- **Room types look different** (wall, floor, rug and window colours), so the choice on *Choose a Room* has a visible result.
+- **Autosave**: a project you have saved once is saved again every minute while it changes (Settings → Workspace).
+  New designs are never autosaved, so no project appears that you did not ask for.
+- **Usability study**: the participant number sets the order (odd: gestures first, even: mouse first) for
+  counterbalancing, and *Practice first (not recorded)* gives a warm-up that is not saved.
+- **Study Results password**: default `Gestura@2026`. Only its hash is in the code (`ui/study_results.py`, where the
+  comment says how to change it); after 5 wrong tries it waits 30 seconds.
 
 ## Gestures
 | Gesture | Action |

@@ -5,7 +5,7 @@ import math
 from datetime import datetime
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QRectF, QPointF, QSize, Qt, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout,
                                QLabel, QLineEdit, QPushButton, QScrollArea,
                                QSizePolicy, QVBoxLayout, QWidget)
@@ -20,6 +20,15 @@ MIN_TEXT = 14      # smallest text size used anywhere (px)
 TEXT_GROW = 1.12   # every label size in the app is multiplied by this
 MIN_TARGET = 46    # smallest button height (px)
 GROW = 4           # a hovered button grows by this many pixels on every side
+
+
+def display_font(px, weight=700):
+    """Syne (bundled in assets/fonts): the characterful font for the sidebar and the buttons."""
+    f = font(px, weight)
+    f.setFamilies(["Syne", "Montserrat", "Segoe UI"])
+    if hasattr(f, "setFeature"):                      # full-height digits (Qt 6.7 and newer)
+        f.setFeature(QFont.Tag("lnum"), 1)
+    return f
 
 
 def make_label(text, size=13, weight=400, color=TEXT, wrap=False, rich=False):
@@ -236,7 +245,7 @@ class GradientButton(KeyActivate, HoverGrow, QPushButton):
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
         self.setAccessibleName(text.strip("+←→ ").strip() or text)
-        self._font = font(15, 600)
+        self._font = display_font(17, 700)
 
     def _content_width(self):
         return QFontMetrics(self._font).horizontalAdvance(self.text()) + (28 if self.icon_name else 0)
@@ -245,7 +254,7 @@ class GradientButton(KeyActivate, HoverGrow, QPushButton):
         return QSize(self._content_width() + 48 + 2 * GROW, self.height())
 
     def minimumSizeHint(self):
-        return QSize(self._content_width() + 20 + 2 * GROW, self.height())
+        return QSize(round(self._content_width() * 0.85) + 20 + 2 * GROW, self.height())   # the text may shrink a little
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -269,7 +278,11 @@ class GradientButton(KeyActivate, HoverGrow, QPushButton):
         p.drawRoundedRect(r, radius, radius)
         color = QColor("#FCA5A5" if self.danger and on else (TEXT if on else FAINT))
         p.setPen(color)
-        p.setFont(self._font)
+        f = QFont(self._font)
+        room, need = r.width() - 14, self._content_width()
+        if need > room:                                   # not enough space: slightly smaller text instead of cut-off text
+            f.setPixelSize(max(13, int(f.pixelSize() * room / need)))
+        p.setFont(f)
         p.save()
         k = 1 + 0.05 * self.grow                          # the text grows with the button
         p.translate(r.center()); p.scale(k, k); p.translate(-r.center())

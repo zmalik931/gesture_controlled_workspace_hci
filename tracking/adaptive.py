@@ -5,7 +5,7 @@ It watches two streams and learns from them:
   * interaction events from the 3D view (grabbed a piece, pinched empty space, move blocked, undo, ...).
 
 Four parts:
-  PinchAdapter      ADAPTIVE   - tunes pinch strictness to the person's hand while they work. A "near miss" (the
+  PinchAdapter      ADAPTIVE   - tunes pinch sensitivity to the person's hand while they work. A "near miss" (the
                                  fingers close almost far enough, hover there, then open again) is evidence the
                                  pinch is too strict; a brief pinch on empty space, or an undo straight after a
                                  gesture move, is evidence it is too easy. Changes are small, rate-limited, bounded
@@ -16,7 +16,9 @@ Four parts:
                                  dwell-click. When rested again: the steadier cursor is given back.
   FrustrationMonitor AFFECTIVE - repeated blocked moves, missed grabs and undos in a short time raise a
                                  frustration score; above a threshold it offers help for the gesture that is
-                                 causing trouble.
+                                 causing trouble AND switches on "calm mode" for a minute: grabbing reaches
+                                 further and a slipping pinch is forgiven for longer. Emotion is inferred from
+                                 behaviour only - no face or voice analysis, so no extra personal data.
   MasteryTracker    ADAPTIVE   - counts successes and failures per gesture (saved in the profile) so on-screen
                                  hints fade once a gesture is mastered and come back if it starts failing again.
 
@@ -25,7 +27,7 @@ Mixed-initiative rules (the assistant suggests, the person decides):
   2. Every change is announced with the reason, and can be undone with one action.
   3. Undoing a change, or changing that setting yourself, stops the assistant adjusting it for the session.
   4. Every part can be switched off in Settings (adaptive_pinch, adaptive_smoothing, wellbeing_tips,
-     adaptive_hints)."""
+     adaptive_hints, calm_mode)."""
 from __future__ import annotations
 
 import math
@@ -58,6 +60,9 @@ SMOOTH_STEP = 0.12
 HALF_LIFE = 25.0
 FRUSTRATED = 3.0
 HELP_COOLDOWN = 90.0
+CALM_SECONDS = 60.0       # how long calm mode lasts
+CALM_REACH = 1.7          # calm mode: grabbing reaches this much further
+CALM_STICKY = 2.0         # calm mode: a slipping pinch is forgiven this much longer
 WEIGHTS = {"blocked": 1.0, "miss": 0.8, "near_miss": 0.5, "undo": 0.7, "no_selection": 1.0}
 
 HELP = {
@@ -334,8 +339,11 @@ class FrustrationMonitor:
         self._last_help = now
         self.events.clear()
         if top == "undo":
-            return [Suggestion("help:undo", HELP["undo"], "open_tutorial", "Open tutorial")]
-        return [Suggestion(f"help:{top}", HELP.get(top, HELP["undo"]))]
+            out = [Suggestion("help:undo", HELP["undo"], "open_tutorial", "Open tutorial")]
+        else:
+            out = [Suggestion(f"help:{top}", HELP.get(top, HELP["undo"]))]
+        calm = self.a.start_calm(now)
+        return out + ([calm] if calm else [])
 
 
 class Assistant:
@@ -352,6 +360,8 @@ class Assistant:
         self.fatigue = FatigueMonitor(self)
         self.frustration = FrustrationMonitor(self)
         self._session_start = None
+        self.calm_until = None               # calm mode is on until this time
+        self.calm_count = 0
         self._rot_total = 0.0
         self._resize_from = None
 
@@ -367,8 +377,31 @@ class Assistant:
         self.profile.save()
 
     # ---- inputs ---------------------------------------------------------------------------------------
+    # ---- calm mode (affect-aware) ------------------------------------------------------------------------
+    def start_calm(self, now):
+        """The person seems frustrated: make grabbing easier for a minute. Announced, undoable, can be turned off."""
+        if not self.s.calm_mode or self.blocked_direction("calm_mode", 1) or self.calm_active(now):
+            return None
+        self.calm_until, self.calm_count = now + CALM_SECONDS, self.calm_count + 1
+        ad = Adaptation("calm_mode", 0.0, 1.0, "This looked frustrating, so grabbing is easier for a minute")
+        self.history.append(ad)
+        self.profile.log(ad.reason, "calm_mode", 0, 1)
+        return ad
+
+    def calm_active(self, now=None):
+        now = self.clock() if now is None else now
+        if self.calm_until is not None and (now >= self.calm_until or not self.s.calm_mode):
+            self.calm_until = None
+            self.profile.log("Calm mode ended - assistance back to normal", "calm_mode", 1, 0)
+        return self.calm_until is not None
+
+    def calm_left(self, now=None):
+        now = self.clock() if now is None else now
+        return max(0.0, self.calm_until - now) if self.calm_active(now) else 0.0
+
     def observe(self, gf, now=None):
         now = self.clock() if now is None else now
+        self.calm_active(now)
         self._detect_user_changes()
         out = self.pinch.frame(gf, now)
         out += self.fatigue.frame(gf, now)
@@ -453,6 +486,11 @@ class Assistant:
             ad = self.history[-1]
         if ad in self.history:
             self.history.remove(ad)
+        if ad.setting == "calm_mode":                # not a stored setting: just switch calm mode off
+            self.calm_until = None
+            self._blocked.add(("calm_mode", 1))
+            self.profile.log(f"You undid: {ad.reason}", "calm_mode", 1, 0)
+            return ad
         self.s.set(ad.setting, ad.old)
         self._expected[ad.setting] = getattr(self.s, ad.setting)
         self._blocked.add((ad.setting, 1 if ad.new > ad.old else -1))

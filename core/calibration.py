@@ -88,7 +88,7 @@ class Calibrator:
             return CalibrationResult(False, " ".join(self.messages) or "Nothing could be measured.")
         parts = []
         if self.pinch_on is not None:
-            parts.append(f"pinch strictness {self.pinch_on:.2f}")
+            parts.append(f"pinch sensitivity {self.pinch_on:.2f}")
         if self.cursor_margin is not None:
             parts.append(f"reach margin {self.cursor_margin:.2f}")
         msg = "Measured " + " and ".join(parts) + "."

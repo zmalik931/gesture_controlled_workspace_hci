@@ -1,4 +1,5 @@
 """3D workspace page: room view + hand-tracking panel + furniture / save tools."""
+from datetime import datetime
 import json
 
 from PySide6.QtCore import QPointF, QTimer, Qt, Signal
@@ -88,6 +89,10 @@ class WorkspacePage(QWidget):
         self._break_timer = QTimer(self)
         self._break_timer.setInterval(60_000)
         self._break_timer.timeout.connect(self._break_tick)
+        self._autosave = QTimer(self)                     # error recovery: a crash or a closed laptop loses little
+        self._autosave.setInterval(60_000)
+        self._autosave.timeout.connect(self._autosave_tick)
+        self._autosave.start()
         left.addWidget(self.view, 1)
         root.addLayout(left, 1)
 
@@ -279,7 +284,9 @@ class WorkspacePage(QWidget):
 
     def _refresh_status(self):
         """'Saved' turns into 'Unsaved changes' as soon as the design differs from the file."""
-        if self.active and self._status in ("", "Saved", "Unsaved changes"):
+        if self.active and (self._status in ("", "Saved", "Unsaved changes") or self._status.startswith("Autosaved")):
+            if self._status.startswith("Autosaved") and not self.is_dirty():
+                return
             self._set_status("Unsaved changes" if self.is_dirty() else "Saved")
 
     # ---- project handling -------------------------------------------------
@@ -330,7 +337,7 @@ class WorkspacePage(QWidget):
         self._set_status("")
         self._mark_clean()
 
-    def save(self):
+    def save(self, quiet=False):
         name = self.name_edit.text().strip() or "Untitled design"
         try:
             self.project = self.store.save(name, self.view.scene.to_dict(), self.project)
@@ -340,6 +347,9 @@ class WorkspacePage(QWidget):
                 frame.scaled(520, 260, Qt.KeepAspectRatioByExpanding,
                              Qt.SmoothTransformation).save(str(self.project.path.with_suffix(".png")))
             self._mark_clean()
+            if quiet:
+                self._set_status("Autosaved " + datetime.now().strftime("%H:%M"))
+                return
             self._set_status("Saved")
             self.view.overlay.toast(f"Saved \"{name}\"")
             sound.play("save")
@@ -347,6 +357,11 @@ class WorkspacePage(QWidget):
             self._set_status("Could not save", str(exc), error=True)
             self.view.overlay.toast(f"Could not save: {exc}", 5000)
             sound.play("error")
+
+    def _autosave_tick(self):
+        """Only projects the user has saved once: an autosave must never create a project they did not ask for."""
+        if settings.autosave and self.active and self.project is not None and self.is_dirty():
+            self.save(quiet=True)
 
     def _update_selection(self):
         it = self.view.selected

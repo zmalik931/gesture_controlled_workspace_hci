@@ -25,7 +25,7 @@ LIMITS = {
 
 BOOLS = ("rotate_reverse", "snap_grid", "snap_rotation", "show_hints", "avoid_overlap", "dwell_click",
          "calibrated", "calibration_prompted", "show_welcome", "reduce_motion", "large_ui", "high_contrast",
-         "sound_feedback", "adaptive_pinch", "adaptive_smoothing", "wellbeing_tips", "adaptive_hints")
+         "sound_feedback", "adaptive_pinch", "adaptive_smoothing", "wellbeing_tips", "adaptive_hints", "calm_mode", "autosave")
 
 
 def _clean(name, value):
@@ -64,10 +64,12 @@ class Settings:
     sound_feedback: bool = True     # short sounds for grab, drop, undo, blocked moves...
     sound_volume: float = 0.5       # 0 = silent, 1 = loudest
     # intelligent assistance (tracking/adaptive.py) - every part can be switched off
-    adaptive_pinch: bool = True     # tune pinch strictness to your hand while you work
+    adaptive_pinch: bool = True     # tune pinch sensitivity to your hand while you work
     adaptive_smoothing: bool = True  # steady the cursor when your arm seems tired
     wellbeing_tips: bool = True     # suggest breaks / help when you seem tired or stuck
     adaptive_hints: bool = True     # hints fade once you master a gesture
+    calm_mode: bool = True          # when you seem stuck, grabbing is made easier for a minute
+    autosave: bool = True           # saved projects are saved again every minute while they change
 
     def __post_init__(self):
         self._listeners = []

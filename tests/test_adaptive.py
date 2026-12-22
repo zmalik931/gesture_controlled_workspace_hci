@@ -126,7 +126,12 @@ out = []
 for _ in range(4):
     t[0] += 2
     out += a.event("blocked", t[0], gesture="move")
-check("frustration offers help for the right gesture", [o.kind for o in out] == ["help:move"])
+tips = [o for o in out if not isinstance(o, Adaptation)]
+check("frustration offers help for the right gesture", [o.kind for o in tips] == ["help:move"])
+check("frustration switches on calm mode, announced and undoable",
+      [o.setting for o in out if isinstance(o, Adaptation)] == ["calm_mode"] and a.calm_active(t[0]))
+a.undo(next(o for o in out if isinstance(o, Adaptation)))
+check("undoing calm mode switches it off", not a.calm_active(t[0]))
 t[0] += 5
 out = []
 for _ in range(4):
