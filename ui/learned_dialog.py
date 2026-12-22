@@ -17,9 +17,9 @@ class LearnedDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("What GESTURA has learned - GESTURA")
         self.setModal(True)
-        self.resize(680, 600)
+        self.resize(800, 660)
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(24, 20, 24, 20)
+        outer.setContentsMargins(32, 26, 32, 24)
         outer.setSpacing(12)
         outer.addWidget(make_label("What GESTURA has learned about you", 22, 700))
         outer.addWidget(make_label(
@@ -51,7 +51,7 @@ class LearnedDialog(QDialog):
         close.setFocus()
 
     def _heading(self, text):
-        lbl = make_label(text, 16, 700, "#C4B5FD")
+        lbl = make_label(text, 16, 700, "#DDB3FF")
         lbl.setContentsMargins(0, 10, 0, 2)
         self.lay.addWidget(lbl)
 

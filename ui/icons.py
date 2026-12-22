@@ -111,7 +111,59 @@ def _chart(p):
         p.drawRect(QRectF(x, top, 3.5, 20 - top))
 
 
+def _trash(p):
+    _line(p, 4, 6.5, 20, 6.5)
+    _poly(p, [(9, 6.5), (9, 3.5), (15, 3.5), (15, 6.5)])
+    _poly(p, [(6, 6.5), (7, 20.5), (17, 20.5), (18, 6.5)])
+    _line(p, 10.2, 10.5, 10.5, 16.5); _line(p, 13.8, 10.5, 13.5, 16.5)
+
+
+def _camera(p):
+    p.drawRoundedRect(QRectF(2.5, 6.5, 13, 11), 2.5, 2.5)
+    _poly(p, [(15.5, 11), (21.5, 7.5), (21.5, 16.5), (15.5, 13)])
+
+
+def _help(p):
+    p.drawEllipse(QPointF(12, 12), 9.2, 9.2)
+    path = QPainterPath()
+    path.moveTo(9.2, 9.6); path.cubicTo(9.2, 6.2, 14.8, 6.2, 14.8, 9.6); path.cubicTo(14.8, 11.8, 12, 11.8, 12, 14)
+    p.drawPath(path)
+    _line(p, 12, 16.9, 12, 17)
+
+
+def _clipboard(p):
+    p.drawRoundedRect(QRectF(5, 4.5, 14, 16.5), 2, 2)
+    p.drawRoundedRect(QRectF(9, 2.8, 6, 3.6), 1.2, 1.2)
+    _poly(p, [(8.5, 13.2), (11, 15.7), (15.5, 10.8)])
+
+
+def _play(p):
+    p.drawEllipse(QPointF(12, 12), 9.2, 9.2)
+    _poly(p, [(10, 8.2), (16, 12), (10, 15.8), (10, 8.2)])
+
+
+def _save(p):
+    _poly(p, [(4, 4), (16.5, 4), (20, 7.5), (20, 20), (4, 20), (4, 4)])
+    _poly(p, [(8, 4), (8, 8.5), (15, 8.5), (15, 4)])
+    _poly(p, [(7.5, 20), (7.5, 13.5), (16.5, 13.5), (16.5, 20)])
+
+
+def _arrow(dx, dy):
+    """Arrow pointing along (dx, dy)."""
+    def draw(p):
+        _line(p, 12 - 7 * dx, 12 - 7 * dy, 12 + 7 * dx, 12 + 7 * dy)
+        _poly(p, [(12 + 2 * dx + 5 * dy, 12 + 2 * dy + 5 * dx), (12 + 7 * dx, 12 + 7 * dy),
+                  (12 + 2 * dx - 5 * dy, 12 + 2 * dy - 5 * dx)])
+    return draw
+
+
+def _minus(p):
+    _line(p, 5, 12, 19, 12)
+
+
 _ICONS = {
+    "left": _arrow(-1, 0), "right": _arrow(1, 0), "up": _arrow(0, -1), "down": _arrow(0, 1), "minus": _minus,
+    "trash": _trash, "camera": _camera, "help": _help, "clipboard": _clipboard, "play": _play, "save": _save,
     "chart": _chart,
     "dashboard": _dashboard, "folder": _folder, "house": _house, "armchair": _armchair,
     "hand": _hand, "settings": _settings, "search": _search, "bell": _bell, "user": _user,

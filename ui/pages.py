@@ -9,8 +9,7 @@ class MyProjectsPage(ScrollPage):
     open_project = Signal(object)
 
     def __init__(self, store: ProjectStore, parent=None):
-        super().__init__("My Projects", show_search=True, parent=parent,
-                         subtitle="Every design you have saved. Open one to keep editing.")
+        super().__init__("My Projects", show_search=True, parent=parent)
         self.store = store
         self.view = ProjectsView()
         self.view.open_requested.connect(self.open_project)

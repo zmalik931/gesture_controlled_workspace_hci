@@ -115,6 +115,8 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(page)
         self._current = key
         self.sidebar.setVisible(key != "welcome")      # the welcome screen uses the whole window
+        self.sidebar.set_compact(key == "workspace")   # icons only next to the 3D room
+        self.centralWidget().set_strength(1.0 if key == "welcome" else 0.38)
         self.sidebar.set_active(key)
         self.setWindowTitle(f"{PAGE_TITLES.get(key, key)} - {APP_NAME}")
         focus = self.focusWidget()
@@ -195,6 +197,7 @@ def main():
     QSurfaceFormat.setDefaultFormat(fmt)
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    theme.load_fonts()
     app.setStyleSheet(theme.stylesheet())
     window = MainWindow()
     window.show()

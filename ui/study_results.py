@@ -9,18 +9,18 @@ from pathlib import Path
 from statistics import mean, stdev
 
 from PySide6.QtCore import QRectF, Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPen
-from PySide6.QtWidgets import (QComboBox, QPushButton, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QTableWidget,
+from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLineEdit, QMessageBox, QTableWidget,
                                QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from core.study_log import DIR
 from ui.components import Card, GradientButton, ScrollPage, make_label
-from ui.theme import MUTED
+from ui.theme import MUTED, font
 
 ADMIN_PASSWORD = "123"           # change it here
 TASK_NAMES = ["Move", "Rotate", "Resize", "Combined"]
 CONDITIONS = [("gesture", "off"), ("gesture", "on"), ("mouse", "off"), ("mouse", "on")]
-COLORS = {("gesture", "off"): "#4F8CFF", ("gesture", "on"): "#8B5CF6",
+COLORS = {("gesture", "off"): "#E0B3FF", ("gesture", "on"): "#9B4DFF",
           ("mouse", "off"): "#34D399", ("mouse", "on"): "#F59E0B"}
 NA = "N/A"
 
@@ -182,18 +182,21 @@ class BarChart(QWidget):
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        left, top, bottom = 48, 44, 34
-        w, h = self.width() - left - 16, self.height() - top - bottom
-        p.setFont(QFont("Segoe UI", 9))
-        x = 8
-        for cond in CONDITIONS:                                                # legend
+        p.setFont(font(14, 500))
+        x, y = 8, 6
+        for cond in CONDITIONS:                                                # legend (wraps when the window is narrow)
+            text = label_of(cond)
+            tw = p.fontMetrics().horizontalAdvance(text)
+            if x > 8 and x + 20 + tw > self.width():
+                x, y = 8, y + 26
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(COLORS[cond]))
-            p.drawRoundedRect(QRectF(x, 10, 12, 12), 3, 3)
+            p.drawRoundedRect(QRectF(x, y + 5, 14, 14), 4, 4)
             p.setPen(QColor(MUTED))
-            text = label_of(cond)
-            p.drawText(QRectF(x + 18, 6, 190, 20), Qt.AlignVCenter | Qt.AlignLeft, text)
-            x += 26 + p.fontMetrics().horizontalAdvance(text) + 14
+            p.drawText(QRectF(x + 20, y, tw + 4, 24), Qt.AlignVCenter | Qt.AlignLeft, text)
+            x += 20 + tw + 20
+        left, top, bottom = 48, y + 54, 36
+        w, h = self.width() - left - 16, self.height() - top - bottom
         if not self.data:
             p.setPen(QColor(MUTED))
             p.drawText(QRectF(0, top, self.width(), h), Qt.AlignCenter, "No completed tasks yet")
@@ -204,7 +207,7 @@ class BarChart(QWidget):
             p.setPen(QPen(QColor(255, 255, 255, 30), 1))
             p.drawLine(left, int(y), left + w, int(y))
             p.setPen(QColor(MUTED))
-            p.drawText(QRectF(0, y - 9, left - 6, 18), Qt.AlignRight | Qt.AlignVCenter, f"{top_value * i / 4:.0f}")
+            p.drawText(QRectF(0, y - 11, left - 8, 22), Qt.AlignRight | Qt.AlignVCenter, f"{top_value * i / 4:.0f}")
         group = w / len(TASK_NAMES)
         bar = min(34.0, group / 5.5)
         for gi, name in enumerate(TASK_NAMES):
@@ -217,10 +220,10 @@ class BarChart(QWidget):
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor(COLORS[cond]))
                 p.drawRoundedRect(QRectF(gx + ci * bar, top + h - bh, bar - 4, bh), 4, 4)
-                p.setPen(QColor("#E2E8F0"))
-                p.drawText(QRectF(gx + ci * bar - 6, top + h - bh - 18, bar + 8, 16), Qt.AlignCenter, f"{v:.0f}")
+                p.setPen(QColor("#EDE4F7"))
+                p.drawText(QRectF(gx + ci * bar - 6, top + h - bh - 22, bar + 8, 20), Qt.AlignCenter, f"{v:.0f}")
             p.setPen(QColor(MUTED))
-            p.drawText(QRectF(left + gi * group, top + h + 6, group, 20), Qt.AlignCenter, name)
+            p.drawText(QRectF(left + gi * group, top + h + 8, group, 24), Qt.AlignCenter, name)
 
 
 def clear_layout(layout):
@@ -237,28 +240,29 @@ def make_table(head, rows):
     t = QTableWidget(len(rows), len(head))
     t.setHorizontalHeaderLabels(head)
     t.verticalHeader().hide()
-    t.verticalHeader().setDefaultSectionSize(32)
-    t.horizontalHeader().setFixedHeight(36)
+    t.verticalHeader().setDefaultSectionSize(40)
+    t.horizontalHeader().setFixedHeight(64)
+    t.horizontalHeader().setDefaultAlignment(Qt.AlignCenter | Qt.TextWordWrap)
     t.setEditTriggers(QTableWidget.NoEditTriggers)
     t.setSelectionMode(QTableWidget.NoSelection)
     t.setAlternatingRowColors(False)
     t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
     t.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-    t.setStyleSheet("QTableWidget{background:#0E1428;border:1px solid #25304F;border-radius:8px;gridline-color:#25304F;"
-                    "color:#F1F5F9;}QHeaderView::section{background:#18223C;color:#E2E8F0;border:none;padding:6px;"
+    t.setStyleSheet("QTableWidget{background:#100919;border:1px solid #35214D;border-radius:12px;gridline-color:#35214D;"
+                    "color:#F7F2FC;}QHeaderView::section{background:#1F1232;color:#EDE4F7;border:none;padding:8px;"
                     "font-weight:600;}")
     for r, row in enumerate(rows):
         for c, value in enumerate(row):
             item = QTableWidgetItem(str(value))
             item.setTextAlignment(Qt.AlignCenter if c else Qt.AlignLeft | Qt.AlignVCenter)
             t.setItem(r, c, item)
-    t.setFixedHeight(min(720, 36 + 32 * max(1, len(rows)) + 6))
+    t.setFixedHeight(min(720, 64 + 40 * max(1, len(rows)) + 6))
     return t
 
 
 class StudyResultsPage(ScrollPage):
     def __init__(self, parent=None):
-        super().__init__("Study Results", parent=parent, subtitle="For the research team only.")
+        super().__init__("Study Results", parent=parent)
         self.data = None
         self.unlocked = False
 
@@ -267,16 +271,14 @@ class StudyResultsPage(ScrollPage):
         lay.setContentsMargins(22, 20, 22, 22)
         lay.setSpacing(12)
         lay.addWidget(make_label("Admin access", 17, 700))
-        lay.addWidget(make_label("Enter the admin password to see the study results.", 13, 400, MUTED, True))
+        lay.addWidget(make_label("For the research team.", 13, 400, MUTED, True))
         self.password = QLineEdit()
         self.password.setEchoMode(QLineEdit.Password)
         self.password.setPlaceholderText("Admin password")
-        self.password.setMaximumWidth(340)
-        self.password.setStyleSheet("QLineEdit{background:#0E1428;border:1px solid #5B6B99;border-radius:10px;"
-                                    "padding:9px 12px;color:#F1F5F9;}QLineEdit:focus{border-color:#4F8CFF;}")
+        self.password.setMaximumWidth(360)
         self.password.returnPressed.connect(self._unlock)
         self.unlock_btn = GradientButton("Unlock", height=40)
-        self.unlock_btn.setMaximumWidth(340)
+        self.unlock_btn.setMaximumWidth(360)
         self.unlock_btn.clicked.connect(self._unlock)
         self.message = make_label("", 13, 600, "#F87171")
         for w in (self.password, self.unlock_btn, self.message):
@@ -303,13 +305,13 @@ class StudyResultsPage(ScrollPage):
         self.tables.setSpacing(18)
         cl.addLayout(self.tables)
         self.raw = QTabWidget()
-        self.raw.setStyleSheet("QTabBar::tab{background:#18223C;color:#E2E8F0;padding:8px 16px;border-radius:6px;margin-right:4px;}"
-                               "QTabBar::tab:selected{background:#2563EB;color:white;}QTabWidget::pane{border:none;}")
+        self.raw.setStyleSheet("QTabBar::tab{background:#1F1232;color:#EDE4F7;padding:10px 20px;border-radius:12px;margin:2px 6px 8px 0;font-weight:600;}QTabBar::tab:hover{background:#3A2157;}"
+                               "QTabBar::tab:selected{background:#A843D9;color:white;}QTabWidget::pane{border:none;}")
         cl.addWidget(make_label("Raw data (the CSV files)", 15, 700))
         cl.addWidget(self.raw)
         buttons = QHBoxLayout()
         buttons.setSpacing(10)
-        for text, slot, primary in (("Export summary (CSV)", self._export_csv, True),
+        for text, slot, primary in (("Export CSV", self._export_csv, True),
                                     ("Export report (HTML / PDF)", self._export_html, True),
                                     ("Open CSV folder", self._open_folder, False),
                                     ("Lock", self._lock, False)):
@@ -317,26 +319,17 @@ class StudyResultsPage(ScrollPage):
             b.clicked.connect(slot)
             buttons.addWidget(b)
         cl.addLayout(buttons)
-        manage = QPushButton("Manage data")                      # small and quiet; the delete row opens from here
-        manage.setCursor(Qt.PointingHandCursor)
-        manage.setFlat(True)
-        manage.setStyleSheet("QPushButton{color:#64748B;font-size:12px;border:none;text-align:left;padding:2px 0;}"
-                             "QPushButton:hover{color:#A8B5C9;}")
+        manage = GradientButton("Manage data", primary=False, height=42)       # the delete row opens from here
         cl.addWidget(manage, 0, Qt.AlignLeft)
         self.delete_box = QWidget()
         delete_row = QHBoxLayout(self.delete_box)
         delete_row.setContentsMargins(0, 0, 0, 0)
         delete_row.setSpacing(8)
-        delete_row.addWidget(make_label("Remove one participant (test session or withdrawn consent):", 12, 400, MUTED))
+        delete_row.addWidget(make_label("Remove one participant:", 14, 500))
         self.who = QComboBox()
         self.who.setMinimumWidth(110)
-        self.who.setStyleSheet("QComboBox{background:#0E1428;border:1px solid #25304F;border-radius:6px;padding:3px 8px;"
-                               "color:#CBD5E1;font-size:12px;}QComboBox QAbstractItemView{background:#0E1428;color:#F1F5F9;}")
         delete_row.addWidget(self.who)
-        delete_btn = QPushButton("Remove")
-        delete_btn.setCursor(Qt.PointingHandCursor)
-        delete_btn.setStyleSheet("QPushButton{color:#94A3B8;font-size:12px;border:1px solid #25304F;border-radius:6px;"
-                                 "padding:4px 12px;background:transparent;}QPushButton:hover{color:#F1F5F9;border-color:#5B6B99;}")
+        delete_btn = GradientButton("Remove", primary=False, height=42, danger=True)
         delete_btn.clicked.connect(self._delete_participant)
         delete_row.addWidget(delete_btn)
         delete_row.addStretch(1)

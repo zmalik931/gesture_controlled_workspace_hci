@@ -63,14 +63,14 @@ WEIGHTS = {"blocked": 1.0, "miss": 0.8, "near_miss": 0.5, "undo": 0.7, "no_selec
 HELP = {
     "pinch": "Grabs keep missing. Move until the piece's name appears next to the cursor, then pinch.",
     "move": "Something is in the way. Steer around the other piece, or make room first. Undo puts things back.",
-    "rotate": "To rotate: pinch a piece to select it, open your hand, then show two fingers and turn your wrist.",
+    "rotate": "To rotate: select a piece, pinch the round handle above it, then move your hand left or right.",
     "resize": "To resize: select a piece first, then pinch with both hands and move them apart or together.",
     "undo": "Lots of undoing. The Gesture Tutorial has practice pads for every gesture.",
 }
 HINTS = {
     "pinch": "Tip: point at a piece, then touch thumb and index finger to grab it",
     "move": "Tip: keep pinching and move your hand - open your fingers to drop",
-    "rotate": "Tip: two fingers up, then turn your wrist to rotate the selected piece",
+    "rotate": "Tip: pinch the round handle above the piece and move left or right to turn it",
     "resize": "Tip: pinch with both hands and move them apart or together to resize",
 }
 

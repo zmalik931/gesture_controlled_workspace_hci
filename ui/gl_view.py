@@ -11,7 +11,7 @@ import time
 from OpenGL.GL import *          # noqa: F401,F403  (fixed-function pipeline)
 from OpenGL.GLU import gluLookAt, gluPerspective
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtGui import QColor, QFontMetrics, QLinearGradient, QPainter, QPen
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
 
@@ -23,7 +23,9 @@ from core.picking import (CAMERA_TARGET, DEFAULT_DIST, DEFAULT_PITCH, DEFAULT_YA
                           YAW_LIMIT, orbit_eye, ray_item_distance, ray_plane_y, screen_ray)
 from core.scene import ROOM_X, ROOM_Z, Scene
 from core.settings import settings
+from ui.icons import draw_icon
 from ui.textures import load_textures
+from ui.theme import MAGENTA, VIOLET, font
 from tracking.adaptive import Adaptation, Assistant
 from ui import sound
 
@@ -38,6 +40,11 @@ SHADOW_SOFT = 0.05                # blur at the tip of the shadow
 ASSIST_PIXELS = 45                # target assistance: a pinch this close (in pixels) to a piece still grabs it
 STICKY_SECONDS = 0.30             # target assistance: a pinch that slips for less than this does not drop the piece
 MAGNET_WALL = 0.35                # target assistance: a piece this close to a wall is pulled flush against it
+TURN_PER_PIXEL = 0.55             # rotate handle: degrees for every pixel the hand or mouse moves sideways
+TURN_MAGNET = 5.0                 # target assistance: this close to 0, 45, 90... degrees the piece clicks into place
+TURN_BTN = 54                     # size of the rotate handle and the two 15 degree buttons beside it
+REPEAT_FIRST, REPEAT_NEXT = 0.6, 0.35   # seconds: keep pinching a 15 degree button to turn further
+GLIDE = 0.045                     # seconds: pieces glide to their new place instead of jumping between camera frames
 REACH_SECONDS = 0.30              # target assistance: look this far ahead along the hand's movement
 
 # Toolbar buttons, in four visual groups: editing | furniture | view | project.
@@ -58,7 +65,7 @@ def _clamp(v, lo, hi):
 class HudOverlay(QWidget):
     """Everything drawn on top of the 3D scene: hand cursor, status chips, toolbar, pop-up panels, toasts.
     Buttons can be pressed with the mouse, by pinching them, or (optional) by holding the hand cursor on them."""
-    BTN_H, GAP = 38, 6
+    BTN_H, GAP, DOCK = 46, 8, 10     # button height, space between buttons, padding of the dock behind them
     activated = Signal(str)          # a button was triggered by dwell (hold) instead of a click or pinch
 
     def __init__(self, parent):
@@ -72,13 +79,45 @@ class HudOverlay(QWidget):
         self.fallback = ""
         self.enabled = {"undo": False, "redo": False, "delete": False, "color": False}
         self.panel, self.panel_entries = None, []
-        self.hover = None
+        self._hover, self._grow = None, {}        # button under the cursor; how far each button has grown (0..1)
+        self._grow_timer = QTimer(self)
+        self._grow_timer.setInterval(16)
+        self._grow_timer.timeout.connect(self._grow_step)
         self._dwell_key, self._dwell_start, self._dwell_done = None, 0.0, False
         self._toast, self._toast_until = "", 0.0
         self.assist_ring = 0         # radius (px) of the target-assistance ring around the hand cursor; 0 = assistance off
         self.assisted = ""           # "" | "near" | "reach": how the highlighted piece was chosen
         self.hint = ""               # adaptive hint (only for gestures this person has not mastered yet)
+        self.turn_at = None          # where the rotate controls of the selected piece go (screen position)
+        self.turning = None          # angle shown while the handle is held
         self.notice = None           # assistant card: {"title", "text", "buttons": [(key, label)], "until"}
+
+    # ---- hover: the button under the mouse or hand cursor grows ------------------------------------
+    @property
+    def hover(self):
+        return self._hover
+
+    @hover.setter
+    def hover(self, key):
+        if key == self._hover:
+            return
+        self._hover = key
+        if key is not None:
+            self._grow.setdefault(key, 0.0)
+        if not settings.reduce_motion:
+            self._grow_timer.start()
+        self.update()
+
+    def _grow_step(self):
+        for key in list(self._grow):
+            target = 1.0 if key == self._hover and self.is_enabled(key) else 0.0
+            v = self._grow[key] + max(-0.2, min(0.2, target - self._grow[key]))
+            self._grow[key] = v
+            if v == 0.0 and target == 0.0:
+                del self._grow[key]
+        if all(v == (1.0 if k == self._hover else 0.0) for k, v in self._grow.items()):
+            self._grow_timer.stop()
+        self.update()
 
     # ---- state from the view -------------------------------------------------------------------
     def set_gesture(self, gf, pos):
@@ -115,20 +154,20 @@ class HudOverlay(QWidget):
             self.notice = None
         return self.notice
 
-    NOTICE_FONT, NOTICE_PAD, NOTICE_BTN = ("Segoe UI", 10), 14, 34
+    NOTICE_FONT, NOTICE_PAD, NOTICE_BTN = (14, 500), 16, 44
 
     def _notice_rects(self):
         n = self._notice_live()
         if n is None:
             return None, {}, None
-        w = min(380.0, self.width() - 28.0)
-        fm = QFontMetrics(QFont(*self.NOTICE_FONT))
+        w = min(440.0, self.width() - 28.0)
+        fm = QFontMetrics(font(*self.NOTICE_FONT))
         text_w = int(w - 2 * self.NOTICE_PAD - 6)
         text_h = fm.boundingRect(0, 0, text_w, 1000, Qt.TextWordWrap, n["text"]).height()
         pad = self.NOTICE_PAD
-        h = pad + 20 + 4 + text_h + 10 + self.NOTICE_BTN + pad
-        card = QRectF(self.width() - w - 14, 96, w, h)     # below the status chips and toasts
-        text_rect = QRectF(card.x() + pad + 6, card.y() + pad + 24, text_w, text_h)
+        h = pad + 24 + 4 + text_h + 14 + self.NOTICE_BTN + pad
+        card = QRectF(self.width() - w - 14, 108, w, h)     # below the status chips and toasts
+        text_rect = QRectF(card.x() + pad + 6, card.y() + pad + 28, text_w, text_h)
         rects, x = {}, card.right() - pad
         for key, label in reversed(n["buttons"]):
             bw = max(64.0, fm.horizontalAdvance(label) + 28.0)
@@ -160,7 +199,7 @@ class HudOverlay(QWidget):
         return min(1.0, (time.monotonic() - self._dwell_start) / settings.dwell_seconds)
 
     def _update_dwell(self, gf):
-        key = self.hover if (settings.dwell_click and gf is not None and gf.mode == "idle" and not gf.paused) else None
+        key = self.hover if (settings.dwell_click and self.hover != "turn" and gf is not None and gf.mode == "idle" and not gf.paused) else None
         if key is None or not self.is_enabled(key):
             self._dwell_key, self._dwell_done = None, False
             return
@@ -174,16 +213,16 @@ class HudOverlay(QWidget):
     # ---- geometry -----------------------------------------------------------------------------------------
     def _toolbar_rects(self):
         n, W, gap = len(TOOLBAR), self.width(), self.GAP
-        avail = W - 28
-        if avail >= n * 56 + (n - 1) * gap + 3 * GROUP_GAP:
+        avail = W - 28 - 2 * self.DOCK
+        if avail >= n * 84 + (n - 1) * gap + 3 * GROUP_GAP:
             rows = [TOOLBAR]
         else:                                              # narrow: view controls get their own row
             rows = [[b for b in TOOLBAR if GROUP_OF[b[0]] != 2], [b for b in TOOLBAR if GROUP_OF[b[0]] == 2]]
-        rects, bottom = {}, self.height() - 14
+        rects, bottom = {}, self.height() - 14 - self.DOCK
         for r, row in enumerate(reversed(rows)):
             cnt = len(row)
             extras = sum(GROUP_GAP for a, b in zip(row, row[1:]) if GROUP_OF[a[0]] != GROUP_OF[b[0]])
-            bw = min(76.0, (avail - (cnt - 1) * gap - extras) / cnt)
+            bw = min(98.0, (avail - (cnt - 1) * gap - extras) / cnt)
             x = (W - (cnt * bw + (cnt - 1) * gap + extras)) / 2
             y = bottom - (r + 1) * self.BTN_H - r * gap
             prev = None
@@ -198,21 +237,30 @@ class HudOverlay(QWidget):
     def _panel_rects(self):
         if not self.panel or not self.panel_entries:
             return None, {}
-        tb_top = min(r.top() for r in self._toolbar_rects().values())
-        cw, ch, gap = 96.0, 38.0, 6.0
+        tb_top = min(r.top() for r in self._toolbar_rects().values()) - self.DOCK
+        cw, ch, gap = 132.0, 46.0, 8.0
         cols = max(2, min(6, int((self.width() - 48 + gap) // (cw + gap))))
         n = len(self.panel_entries)
         rows = -(-n // cols)
         cols_used = min(cols, n)
-        w, h = cols_used * cw + (cols_used - 1) * gap + 32, rows * ch + (rows - 1) * gap + 56
+        w, h = cols_used * cw + (cols_used - 1) * gap + 32, rows * ch + (rows - 1) * gap + 64
         x0, y0 = (self.width() - w) / 2, tb_top - 12 - h
         rects = {}
         for i, (key, *_rest) in enumerate(self.panel_entries):
-            rects[key] = QRectF(x0 + 16 + (i % cols) * (cw + gap), y0 + 40 + (i // cols) * (ch + gap), cw, ch)
+            rects[key] = QRectF(x0 + 16 + (i % cols) * (cw + gap), y0 + 48 + (i // cols) * (ch + gap), cw, ch)
         return QRectF(x0, y0, w, h), rects
 
+    def _turn_rects(self):
+        """15 degrees left, the rotate handle, 15 degrees right - floating at the selected piece."""
+        if self.turn_at is None or self.panel:
+            return {}
+        s, gap = float(TURN_BTN), 10.0
+        c = self.turn_at
+        return {key: QRectF(c.x() + i * (s + gap) - s / 2, c.y() - s / 2, s, s)
+                for i, key in ((-1, "turn_left"), (0, "turn"), (1, "turn_right"))}
+
     def button_rects(self):
-        return {**self._toolbar_rects(), **self._panel_rects()[1], **self._notice_rects()[1]}
+        return {**self._toolbar_rects(), **self._turn_rects(), **self._panel_rects()[1], **self._notice_rects()[1]}
 
     def button_at(self, pos):
         if pos is None:
@@ -227,6 +275,9 @@ class HudOverlay(QWidget):
         for key, rect in self._toolbar_rects().items():
             if rect.adjusted(-3, -8, 3, 8).contains(pos):
                 return key
+        for key, rect in self._turn_rects().items():
+            if rect.adjusted(-5, -12, 5, 12).contains(pos):          # easier to hit than it looks
+                return key
         return None
 
     def over_panel(self, pos):
@@ -235,16 +286,16 @@ class HudOverlay(QWidget):
 
     # ---- painting -----------------------------------------------------------------------------------------------
     def _chip(self, p, x, y, text, color):
-        p.setFont(QFont("Segoe UI", 10, QFont.DemiBold))
-        w = p.fontMetrics().horizontalAdvance(text) + 26
-        rect = QRectF(x, y, w, 28)
+        p.setFont(font(14, 600))
+        w = p.fontMetrics().horizontalAdvance(text) + 42
+        rect = QRectF(x, y, w, 36)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(8, 12, 28, 215))
-        p.drawRoundedRect(rect, 14, 14)
+        p.setBrush(QColor(14, 7, 24, 215))
+        p.drawRoundedRect(rect, 18, 18)
         p.setBrush(QColor(color))
-        p.drawEllipse(QPointF(x + 13, y + 14), 4.5, 4.5)
-        p.setPen(QColor("#E2E8F0"))
-        p.drawText(rect.adjusted(24, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, text)
+        p.drawEllipse(QPointF(x + 14, y + 18), 4.5, 4.5)
+        p.setPen(QColor("#EDE4F7"))
+        p.drawText(rect.adjusted(26, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, text)
         return w
 
     def chips(self):
@@ -269,23 +320,28 @@ class HudOverlay(QWidget):
                     label = f"Assist: {self.hover_label} is close - pinch to grab it"
             else:
                 label = self.detail or {"pinch": "Pinching", "rotate": "Rotating", "resize": "Resizing"}.get(gf.mode, gf.mode)
-            out.append((label, "#4F8CFF" if gf.mode == "idle" else "#22C55E"))
+            out.append((label, "#C77DFF" if gf.mode == "idle" else "#22C55E"))
         if gf is not None and gf.brightness is not None and gf.brightness < DARK_BRIGHTNESS:
             out.append(("Room is dark - tracking may be unreliable", "#F97316"))
         return out
 
     def _draw_button(self, p, rect, label, enabled, hot, active=False, dot=None, progress=0.0, primary=False,
-                     danger=False):
-        border = "#8B5CF6" if active else ("#4F8CFF" if hot else ("#DC2626" if danger and enabled else "#5B6B99"))
-        p.setPen(QPen(QColor(border), 1.8 if (active or hot) else 1.5))
-        if primary and enabled:
-            p.setBrush(QColor(37, 99, 235, 245) if not hot else QColor(59, 130, 246, 255))
+                     danger=False, key=None):
+        g = 0.0 if settings.reduce_motion else self._grow.get(key, 0.0)
+        rect = rect.adjusted(-4 * g, -4 * g, 4 * g, 4 * g)
+        strong = primary and enabled
+        border = ("#DDB3FF" if active or hot else "#DC2626" if danger and enabled else "#7A5FA0" if enabled else "#35214D")
+        p.setPen(QPen(QColor(border), 1.8 if (active or hot) else 1.3))
+        if strong:
+            grad = QLinearGradient(rect.topLeft(), rect.topRight())
+            grad.setColorAt(0, QColor(MAGENTA)); grad.setColorAt(1, QColor(VIOLET))
+            p.setBrush(grad)
         else:
-            p.setBrush(QColor(79, 140, 255, 90) if hot else QColor(8, 12, 28, 215))
-        p.drawRoundedRect(rect, 10, 10)
+            p.setBrush(QColor(199, 125, 255, 95 if hot else (70 if active else (26 if enabled else 8))))
+        p.drawRoundedRect(rect, 13, 13)
         if progress > 0:
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(139, 92, 246, 190))
+            p.setBrush(QColor(182, 92, 255, 190))
             p.drawRoundedRect(QRectF(rect.x(), rect.bottom() - 5, rect.width() * progress, 5), 2.5, 2.5)
         text_rect = rect
         if dot is not None:
@@ -293,8 +349,49 @@ class HudOverlay(QWidget):
             p.setBrush(QColor.fromRgbF(*dot))
             p.drawEllipse(QPointF(rect.x() + 17, rect.center().y()), 8, 8)
             text_rect = rect.adjusted(24, 0, 0, 0)
-        p.setPen(QColor(("#FCA5A5" if danger else "#F1F5F9") if enabled else "#64748B"))
+        p.setPen(QColor(("#FCA5A5" if danger else "#F7F2FC") if enabled else "#9C8DB0"))
         p.drawText(text_rect, Qt.AlignCenter, label)
+
+    def _draw_turn(self, p, progress_key, progress):
+        rects = self._turn_rects()
+        if not rects:
+            return
+        p.setFont(font(14, 700))
+        for key, rect in rects.items():
+            if self.turning is not None and key != "turn":
+                continue
+            g = 0.0 if settings.reduce_motion else self._grow.get(key, 0.0)
+            hot = key == self.hover or (key == "turn" and self.turning is not None)
+            r = rect.adjusted(-4 * g, -4 * g, 4 * g, 4 * g)
+            p.setPen(QPen(QColor("#DDB3FF" if hot else "#7A5FA0"), 2 if hot else 1.5))
+            if key == "turn":
+                grad = QLinearGradient(r.topLeft(), r.topRight())
+                grad.setColorAt(0, QColor(MAGENTA)); grad.setColorAt(1, QColor(VIOLET))
+                p.setBrush(grad)
+            else:
+                p.setBrush(QColor(74, 38, 110, 240) if hot else QColor(22, 12, 37, 235))
+            p.drawEllipse(r)
+            p.setPen(QColor("#F7F2FC"))
+            if key == "turn":
+                k = 26 + 3 * g
+                draw_icon(p, "rotate", QRectF(r.center().x() - k / 2, r.center().y() - k / 2, k, k), "#FFFFFF", 2.2)
+            else:
+                p.drawText(r, Qt.AlignCenter, "\u221215°" if key == "turn_left" else "+15°")
+            if key == progress_key and progress > 0:
+                p.setPen(QPen(QColor("#DDB3FF"), 4, Qt.SolidLine, Qt.RoundCap))
+                p.drawArc(r.adjusted(2, 2, -2, -2), 90 * 16, int(-360 * 16 * progress))
+        if self.turning is not None:                           # while turning: arrows left and right, and the angle
+            r = rects["turn"]
+            for side, icon in ((-1, "left"), (1, "right")):
+                cx = r.center().x() + side * 48
+                draw_icon(p, icon, QRectF(cx - 12, r.center().y() - 12, 24, 24), "#DDB3FF", 2.4)
+            tag = QRectF(r.center().x() - 36, r.y() - 42, 72, 34)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(14, 7, 24, 235))
+            p.drawRoundedRect(tag, 17, 17)
+            p.setPen(QColor("#F7F2FC"))
+            p.setFont(font(16, 700))
+            p.drawText(tag, Qt.AlignCenter, f"{self.turning:.0f}°")
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -304,66 +401,79 @@ class HudOverlay(QWidget):
             x += self._chip(p, x, 12, text, color) + 8
 
         if self.empty_hint:
-            p.setFont(QFont("Segoe UI", 13))
-            p.setPen(QColor(226, 232, 240, 210))
-            p.drawText(self.rect().adjusted(0, 0, 0, -140), Qt.AlignCenter, self.empty_hint)
+            p.setFont(font(20, 600))
+            area = QRectF(self.rect().adjusted(0, 0, 0, -150))
+            box = p.boundingRect(area, Qt.AlignCenter, self.empty_hint).adjusted(-30, -18, 30, 18)
+            p.setPen(QPen(QColor("#7A5FA0"), 1.3))
+            p.setBrush(QColor(14, 7, 24, 215))
+            p.drawRoundedRect(box, 20, 20)
+            p.setPen(QColor("#F7F2FC"))
+            p.drawText(box, Qt.AlignCenter, self.empty_hint)
 
         prog_key, prog = self._dwell_key, self.dwell_progress()
+        self._draw_turn(p, prog_key, prog)
         rects = self._toolbar_rects()
-        p.setFont(QFont("Segoe UI", 9, QFont.DemiBold))
+        dock = QRectF()
+        for r in rects.values():
+            dock = dock.united(r)
+        d = self.DOCK
+        p.setPen(QPen(QColor("#4A2F6B"), 1.2))                 # one dock behind all the tools
+        p.setBrush(QColor(14, 7, 24, 225))
+        p.drawRoundedRect(dock.adjusted(-d, -d, d, d), 20, 20)
+        p.setFont(font(14, 600))
         for key, label in TOOLBAR:
             if key == "assist":
                 label = "Assist on" if self.assist_ring else "Assist off"
             on = self.is_enabled(key)
             self._draw_button(p, rects[key], label, on, key == self.hover and on, active=key == self.panel or (key == "assist" and self.assist_ring > 0),
                               progress=prog if key == prog_key else 0.0, primary=key in PRIMARY,
-                              danger=key == "delete")
+                              danger=key == "delete", key=key)
 
         panel_rect, prects = self._panel_rects()
         if panel_rect is not None:
-            p.setPen(QPen(QColor("#34416A"), 1.4))
-            p.setBrush(QColor(8, 12, 28, 238))
-            p.drawRoundedRect(panel_rect, 14, 14)
-            p.setPen(QColor("#E2E8F0"))
-            p.setFont(QFont("Segoe UI", 10, QFont.DemiBold))
-            p.drawText(QRectF(panel_rect.x() + 16, panel_rect.y() + 8, panel_rect.width() - 32, 26),
+            p.setPen(QPen(QColor("#4A2F6B"), 1.4))
+            p.setBrush(QColor(14, 7, 24, 238))
+            p.drawRoundedRect(panel_rect, 20, 20)
+            p.setPen(QColor("#EDE4F7"))
+            p.setFont(font(14, 600))
+            p.drawText(QRectF(panel_rect.x() + 16, panel_rect.y() + 10, panel_rect.width() - 32, 30),
                        Qt.AlignVCenter | Qt.AlignLeft, PANEL_TITLES.get(self.panel, ""))
-            p.setFont(QFont("Segoe UI", 9, QFont.DemiBold))
+            p.setFont(font(14, 600))
             for key, label, dot, en, act in self.panel_entries:
-                self._draw_button(p, prects[key], label, en, key == self.hover and en, active=act, dot=dot,
+                self._draw_button(p, prects[key], label, en, key == self.hover and en, active=act, dot=dot, key=key,
                                   progress=prog if key == prog_key else 0.0)
 
         if self.hint and self.tracking and panel_rect is None:     # adaptive hint just above the toolbar
-            p.setFont(QFont("Segoe UI", 10))
+            p.setFont(font(14, 500))
             tw = p.fontMetrics().horizontalAdvance(self.hint) + 32
             top = min(r.top() for r in rects.values())
-            box = QRectF((self.width() - tw) / 2, top - 40, tw, 30)
-            p.setPen(QPen(QColor("#8B5CF6"), 1.2))
-            p.setBrush(QColor(30, 20, 60, 225))
-            p.drawRoundedRect(box, 15, 15)
+            box = QRectF((self.width() - tw) / 2, top - self.DOCK - 46, tw, 36)
+            p.setPen(QPen(QColor("#B65CFF"), 1.2))
+            p.setBrush(QColor(44, 18, 70, 225))
+            p.drawRoundedRect(box, 18, 18)
             p.setPen(QColor("#E9D5FF"))
             p.drawText(box, Qt.AlignCenter, self.hint)
 
         card, nrects, text_rect = self._notice_rects()
         if card is not None:                                   # assistant card: what changed and why, with Undo
             n = self.notice
-            p.setPen(QPen(QColor("#8B5CF6"), 1.4))
-            p.setBrush(QColor(14, 12, 34, 242))
-            p.drawRoundedRect(card, 14, 14)
+            p.setPen(QPen(QColor("#B65CFF"), 1.4))
+            p.setBrush(QColor(22, 12, 37, 242))
+            p.drawRoundedRect(card, 18, 18)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#8B5CF6"))
+            p.setBrush(QColor("#B65CFF"))
             p.drawRoundedRect(QRectF(card.x() + 8, card.y() + 14, 4, card.height() - 28), 2, 2)
-            p.setPen(QColor("#C4B5FD"))
-            p.setFont(QFont("Segoe UI", 10, QFont.Bold))
-            p.drawText(QRectF(text_rect.x(), card.y() + self.NOTICE_PAD, text_rect.width(), 20),
+            p.setPen(QColor("#DDB3FF"))
+            p.setFont(font(15, 700))
+            p.drawText(QRectF(text_rect.x(), card.y() + self.NOTICE_PAD, text_rect.width(), 24),
                        Qt.AlignLeft | Qt.AlignVCenter, n["title"])
-            p.setPen(QColor("#F1F5F9"))
-            p.setFont(QFont(*self.NOTICE_FONT))
+            p.setPen(QColor("#F7F2FC"))
+            p.setFont(font(*self.NOTICE_FONT))
             p.drawText(text_rect, Qt.TextWordWrap | Qt.AlignLeft | Qt.AlignTop, n["text"])
-            p.setFont(QFont("Segoe UI", 9, QFont.DemiBold))
+            p.setFont(font(14, 600))
             for i, (key, label) in enumerate(n["buttons"]):
                 self._draw_button(p, nrects[key], label, True, key == self.hover,
-                                  progress=prog if key == prog_key else 0.0, primary=i == 0 and len(n["buttons"]) > 1)
+                                  progress=prog if key == prog_key else 0.0, primary=i == 0 and len(n["buttons"]) > 1, key=key)
 
         gf = self.gf
         if gf is not None and gf.fist_progress > 0:           # fist-hold ring (pause / resume)
@@ -373,8 +483,8 @@ class HudOverlay(QWidget):
             p.drawEllipse(c, 34, 34)
             p.setPen(QPen(QColor("#F59E0B"), 7, Qt.SolidLine, Qt.RoundCap))
             p.drawArc(QRectF(c.x() - 34, c.y() - 34, 68, 68), 90 * 16, int(-360 * 16 * gf.fist_progress))
-            p.setPen(QColor("#F1F5F9"))
-            p.setFont(QFont("Segoe UI", 10, QFont.DemiBold))
+            p.setPen(QColor("#F7F2FC"))
+            p.setFont(font(14, 600))
             p.drawText(QRectF(c.x() - 120, c.y() + 42, 240, 22), Qt.AlignCenter,
                        "Keep holding..." if not gf.paused else "Resuming...")
 
@@ -382,7 +492,7 @@ class HudOverlay(QWidget):
             p.setBrush(Qt.NoBrush)
             p.setPen(QPen(QColor("#F59E0B"), 6))
             p.drawRect(self.rect().adjusted(3, 3, -3, -3))
-            p.setFont(QFont("Segoe UI", 12, QFont.Bold))
+            p.setFont(font(17, 700))
             msg = "PAUSED  -  hold a fist for 1 second to resume"
             tw = min(p.fontMetrics().horizontalAdvance(msg) + 40, self.width() - 40)
             box = QRectF((self.width() - tw) / 2, self.height() * 0.42, tw, 44)
@@ -394,36 +504,36 @@ class HudOverlay(QWidget):
 
         if self.pos_ is not None and not (gf is not None and gf.paused):
             if prog > 0 and self._dwell_key is not None:      # dwell ring around the cursor
-                p.setPen(QPen(QColor("#8B5CF6"), 4, Qt.SolidLine, Qt.RoundCap))
+                p.setPen(QPen(QColor("#B65CFF"), 4, Qt.SolidLine, Qt.RoundCap))
                 p.setBrush(Qt.NoBrush)
                 p.drawArc(QRectF(self.pos_.x() - 24, self.pos_.y() - 24, 48, 48), 90 * 16, int(-360 * 16 * prog))
             if self.assist_ring and not self.pinched:             # the area where a pinch is helped
-                p.setPen(QPen(QColor(139, 92, 246, 150), 1.8, Qt.DotLine))
+                p.setPen(QPen(QColor(182, 92, 255, 150), 1.8, Qt.DotLine))
                 p.setBrush(Qt.NoBrush)
                 p.drawEllipse(self.pos_, self.assist_ring, self.assist_ring)
             over = bool(self.hover_label) and not self.pinched and self.hover is None
-            p.setPen(QPen(QColor("#22C55E") if over else QColor("#4F8CFF"), 3.5 if over else 3))
-            p.setBrush(QColor(139, 92, 246, 190) if self.pinched else (QColor(34, 197, 94, 60) if over else QColor(79, 140, 255, 40)))
+            p.setPen(QPen(QColor("#22C55E") if over else QColor("#C77DFF"), 3.5 if over else 3))
+            p.setBrush(QColor(182, 92, 255, 190) if self.pinched else (QColor(34, 197, 94, 60) if over else QColor(199, 125, 255, 40)))
             r = 11 if self.pinched else (21 if over else 17)
             p.drawEllipse(self.pos_, r, r)
             if over:                                          # name of the piece under the cursor
-                p.setFont(QFont("Segoe UI", 10, QFont.DemiBold))
+                p.setFont(font(14, 600))
                 text = self.hover_label.capitalize()
                 tw = p.fontMetrics().horizontalAdvance(text) + 20
-                tag = QRectF(self.pos_.x() + 26, self.pos_.y() - 14, tw, 28)
+                tag = QRectF(self.pos_.x() + 28, self.pos_.y() - 17, tw, 34)
                 p.setPen(Qt.NoPen)
-                p.setBrush(QColor(8, 12, 28, 225))
+                p.setBrush(QColor(14, 7, 24, 225))
                 p.drawRoundedRect(tag, 14, 14)
-                p.setPen(QColor("#F1F5F9"))
+                p.setPen(QColor("#F7F2FC"))
                 p.drawText(tag, Qt.AlignCenter, text)
 
         if self._toast and time.monotonic() < self._toast_until:
-            p.setFont(QFont("Segoe UI", 11, QFont.DemiBold))
+            p.setFont(font(15, 600))
             w = p.fontMetrics().horizontalAdvance(self._toast) + 36
-            rect = QRectF((self.width() - w) / 2, 52, w, 34)
+            rect = QRectF((self.width() - w) / 2, 58, w, 42)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(79, 70, 229, 235))
-            p.drawRoundedRect(rect, 17, 17)
+            p.setBrush(QColor(150, 52, 190, 235))
+            p.drawRoundedRect(rect, 21, 21)
             p.setPen(QColor("white"))
             p.drawText(rect, Qt.AlignCenter, self._toast)
 
@@ -448,6 +558,9 @@ class RoomView(QOpenGLWidget):
         self._rot_last = None
         self._rot_raw = None
         self._orbit_last = None
+        self._turn = None                               # rotate handle: {"x": last position, "total": degrees}
+        self._repeat_at = None                          # a 15 degree button is being held: when it presses again
+        self._last_paint = 0.0
         self._pre, self._recorded = None, False
         self._last_mode = "idle"
         self._cube = None
@@ -490,6 +603,104 @@ class RoomView(QOpenGLWidget):
     def reset_view(self):
         self.yaw, self.pitch, self.dist = DEFAULT_YAW, DEFAULT_PITCH, DEFAULT_DIST
         self.update()
+
+    # ---- rotate handle ---------------------------------------------------------------------------------
+    def _project(self, x, y, z):
+        """Screen position of a point in the room."""
+        eye, target = self.eye(), CAMERA_TARGET
+        f = [t - e for t, e in zip(target, eye)]
+        n = math.sqrt(sum(v * v for v in f)); f = [v / n for v in f]
+        r = [-f[2], 0.0, f[0]]                                  # f x up
+        n = math.hypot(r[0], r[2]); r = [v / n for v in r]
+        u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]]
+        d = [a - b for a, b in zip((x, y, z), eye)]
+        depth = max(1e-3, sum(a * b for a, b in zip(d, f)))
+        t = math.tan(math.radians(FOV) / 2) * depth
+        sx = sum(a * b for a, b in zip(d, r)) / (t * self.width() / max(1, self.height()))
+        sy = sum(a * b for a, b in zip(d, u)) / t
+        return QPointF((sx + 1) / 2 * self.width(), (1 - sy) / 2 * self.height())
+
+    def _place_turn_controls(self):
+        """Put the rotate controls above the selected piece. They hide while it is being dragged or resized."""
+        ov, it = self.overlay, self.selected
+        if self._turn is not None:
+            ov.turning = it.rotation if it else None            # the handle stays put while it is held
+            return
+        ov.turning = None
+        if it is None or self._drag is not None or self._resize_base is not None or self._last_mode == "rotate":
+            ov.turn_at = None
+            return
+        x, z, _rot, scale = self._shown(it)
+        hx, h, hz = half_extents(it.kind)
+        reach = max(hx, hz) * scale
+        pts = [self._project(x + dx, y, z + dz) for dx in (-reach, reach) for dz in (-reach, reach)
+               for y in (0.0, h * scale)]
+        half = TURN_BTN / 2
+        top, bottom = min(q.y() for q in pts), max(q.y() for q in pts)
+        floor = min(r.top() for r in ov._toolbar_rects().values()) - ov.DOCK - half - 14
+        y = top - half - 14
+        if y < 54 + half:                                       # no room above: below the piece
+            y = bottom + half + 14
+        side = 1.5 * TURN_BTN + 24
+        ov.turn_at = QPointF(_clamp(self._project(x, 0, z).x(), side, max(side, self.width() - side)),
+                             _clamp(y, 54 + half, max(54 + half, floor)))
+
+    def begin_turn(self, x):
+        if self.selected is None:
+            return
+        self._begin_edit()
+        self._rot_raw = None
+        self._turn = {"x": x, "total": 0.0}
+        sound.play("grab")
+        self.update()
+
+    def turn_to(self, x):
+        """The hand or mouse moved sideways while holding the handle."""
+        if self._turn is None or self.selected is None:
+            return
+        step = (x - self._turn["x"]) * TURN_PER_PIXEL * settings.rotate_gain * settings.rotation_sign
+        self._turn["x"] = x
+        before = self.selected.rotation
+        self.rotate_by(step, magnet=self.target_assist)
+        self._turn["total"] += abs((self.selected.rotation - before + 180) % 360 - 180)
+
+    def end_turn(self):
+        if self._turn is None:
+            return
+        self._assist_event("rotate_done", degrees=self._turn["total"])
+        self._turn, self._rot_raw = None, None
+        self._end_edit()
+        sound.play("drop")
+        self.update()
+
+    # ---- smooth movement ---------------------------------------------------------------------------
+    @staticmethod
+    def _shown(item):
+        """Where the piece is drawn right now: (x, z, rotation, scale), on its way to its real place."""
+        return getattr(item, "shown", None) or (item.x, item.z, item.rotation, item.scale)
+
+    def _glide(self):
+        """Move every drawn piece a little closer to its real place. The camera gives about 30 positions a second;
+        this fills in the pictures between them, so movement looks fluid."""
+        now = time.monotonic()
+        dt, self._last_paint = min(0.05, now - self._last_paint), now
+        k = 1.0 if settings.reduce_motion else 1.0 - math.exp(-dt / GLIDE)
+        moving = False
+        for it in self.scene.items:
+            x, z, rot, scale = self._shown(it)
+            dx, dz, ds = it.x - x, it.z - z, it.scale - scale
+            dr = (it.rotation - rot + 180) % 360 - 180
+            if max(abs(dx), abs(dz), abs(ds)) < 0.002 and abs(dr) < 0.15:
+                it.shown = (it.x, it.z, it.rotation, it.scale)
+            else:
+                it.shown = (x + dx * k, z + dz * k, rot + dr * k, scale + ds * k)
+                moving = True
+        return moving
+
+    def settle(self):
+        """Finish all gliding at once (before a picture of the room is taken)."""
+        for it in self.scene.items:
+            it.shown = (it.x, it.z, it.rotation, it.scale)
 
     # ---- pop-up panels (add furniture / colour) ---------------------------------------------------------
     def _open_panel(self, name):
@@ -556,7 +767,7 @@ class RoomView(QOpenGLWidget):
                                      delete=self.selected is not None, color=True)
             if self.overlay.panel:
                 self._open_panel(self.overlay.panel)
-            self.overlay.empty_hint = ("Your room is empty.\nAdd furniture from the panel on the right."
+            self.overlay.empty_hint = ("Your room is empty\nPress Add to place furniture"
                                        if not self.scene.items and settings.show_hints else "")
         except RuntimeError:
             pass
@@ -753,7 +964,7 @@ class RoomView(QOpenGLWidget):
             self.overlay.toast("Blocked - there is furniture or a wall in the way", 1500)
             sound.play("blocked")
 
-    def rotate_by(self, degrees):
+    def rotate_by(self, degrees, magnet=False):
         it = self.selected
         if not it or not degrees:
             return
@@ -761,6 +972,12 @@ class RoomView(QOpenGLWidget):
             self._rot_raw = it.rotation
         self._rot_raw = (self._rot_raw + degrees) % 360
         new = (round(self._rot_raw / ROT_SNAP) * ROT_SNAP) % 360 if settings.snap_rotation else self._rot_raw
+        if magnet and not settings.snap_rotation:
+            near = round(new / 45.0) * 45.0
+            if abs(new - near) < TURN_MAGNET:
+                new = near % 360
+        if new == it.rotation:
+            return
         if settings.avoid_overlap and self._fits(it) and not self._fits(it, rotation=new):
             self._blocked()
             return
@@ -847,6 +1064,10 @@ class RoomView(QOpenGLWidget):
             self.save_requested.emit()
         elif key == "assist":
             self.toggle_assist()
+        elif key in ("turn_left", "turn_right"):
+            self.step_rotate(-ROT_SNAP if key == "turn_left" else ROT_SNAP)
+        elif key == "turn":
+            return                                   # the handle is held and moved, not pressed
         else:
             {"undo": self.undo, "redo": self.redo, "delete": self.delete_selected,
              "left": lambda: self.orbit(-12), "right": lambda: self.orbit(12),
@@ -858,6 +1079,9 @@ class RoomView(QOpenGLWidget):
     def mousePressEvent(self, e):
         self.setFocus()
         key = self.overlay.button_at(e.position())
+        if key == "turn" and e.button() == Qt.LeftButton:
+            self.begin_turn(e.position().x())
+            return
         if key and e.button() == Qt.LeftButton:
             self.trigger(key)
             return
@@ -874,10 +1098,14 @@ class RoomView(QOpenGLWidget):
             self._orbit_last = e.position()
 
     def mouseMoveEvent(self, e):
-        self.overlay.hover = self.overlay.button_at(e.position())
+        self.overlay.hover = key = self.overlay.button_at(e.position())
+        self.setCursor(Qt.PointingHandCursor if key and self.overlay.is_enabled(key) else Qt.ArrowCursor)
         self.overlay.update()
         if not e.buttons():
             self._update_hover(self._ndc(e.position()) if self.overlay.hover is None else None)
+        if self._turn is not None:
+            self.turn_to(e.position().x())
+            return
         if e.buttons() & Qt.LeftButton and self._drag:
             self.drag_to(self._ndc(e.position()))
         elif e.buttons() & (Qt.LeftButton | Qt.MiddleButton) and self._orbit_last is not None:
@@ -888,8 +1116,15 @@ class RoomView(QOpenGLWidget):
             self.rotate_by((e.position().x() - self._rot_last) * 0.6 * settings.rotation_sign)
             self._rot_last = e.position().x()
 
+    def leaveEvent(self, e):
+        if not self.overlay.tracking:
+            self.overlay.hover = None
+        super().leaveEvent(e)
+
     def mouseReleaseEvent(self, e):
+        self.end_turn()
         self.end_drag()
+        self.update()
         self._end_edit()
         self._rot_last = self._orbit_last = self._rot_raw = None
 
@@ -990,6 +1225,8 @@ class RoomView(QOpenGLWidget):
         """One short line saying what the hand is doing (shown in the status chip)."""
         it = self.selected
         name = CATALOG[it.kind]["label"].lower() if it else ""
+        if self._turn is not None and it:
+            return f"Turning {name}  ·  {it.rotation:.0f}°  ·  move left or right"
         if gf.mode == "pinch":
             return f"Dragging {name} - open your hand to drop" if (self._drag and it) else "Pinching - move over a piece to grab it"
         if gf.mode == "rotate":
@@ -1052,9 +1289,12 @@ class RoomView(QOpenGLWidget):
         self._update_hover(self._ndc(pos) if (pos is not None and gf.mode == "idle" and not over_button
                                               and not gf.paused) else None, assist=self.target_assist)
         self._assist(self.assist.observe(gf))
-        self._in_gesture = {"pinch": "move", "rotate": "rotate", "resize": "resize"}.get(gf.mode)
+        self._in_gesture = {"pinch": "move" if self._turn is None else "rotate", "rotate": "rotate", "resize": "resize"}.get(gf.mode)
         self.overlay.hint = self.assist.hint(gf.state, self.selected is not None, self._drag is not None) or ""
 
+        if gf.pinch_ended or gf.paused or gf.resize_started or gf.mode != "pinch":
+            self.end_turn()
+            self._repeat_at = None
         if gf.pause_toggled:
             self.end_drag()
             self.overlay.toast("Gestures paused" if gf.paused else "Gestures resumed")
@@ -1090,9 +1330,14 @@ class RoomView(QOpenGLWidget):
         if gf.mode == "pinch" and pos is not None:
             if gf.pinch_started:
                 key = self.overlay.button_at(pos)
-                if key:
+                if key == "turn":
+                    self._assist_event("button")
+                    self.begin_turn(pos.x())
+                elif key:
                     self._assist_event("button")
                     self.trigger(key)                      # pinching a toolbar button presses it
+                    if key in ("turn_left", "turn_right"):
+                        self._repeat_at = (time.monotonic() + REPEAT_FIRST, key)
                 elif self._sticky_until and self._drag is not None and self.pick_near(self._ndc(pos))[0] is self._drag[0]:
                     hit = ray_plane_y(*self._ray(self._ndc(pos)))       # the same piece again: carry on holding it
                     item = self._drag[0]
@@ -1101,6 +1346,12 @@ class RoomView(QOpenGLWidget):
                         self._drag = (item, item.x - hit[0], item.z - hit[2])
                 else:
                     self._assist_event("grab" if self.begin_drag(self._ndc(pos), assist=self.target_assist) else "miss")
+            elif self._turn is not None:
+                self.turn_to(pos.x())
+            elif self._repeat_at is not None:              # still pinching a 15 degree button: turn further
+                if time.monotonic() >= self._repeat_at[0] and self.overlay.button_at(pos) == self._repeat_at[1]:
+                    self.trigger(self._repeat_at[1])
+                    self._repeat_at = (time.monotonic() + REPEAT_NEXT, self._repeat_at[1])
             else:
                 self.drag_to(self._ndc(pos))
 
@@ -1128,8 +1379,11 @@ class RoomView(QOpenGLWidget):
     def tracking_stopped(self):
         try:
             self._update_hover(None)
+            self.end_turn()
+            self._repeat_at = None
             self.overlay.clear_tracking()
             self.end_drag()
+            self._last_mode = "idle"
         except RuntimeError:        # widgets already destroyed while the app is closing
             pass
 
@@ -1139,7 +1393,7 @@ class RoomView(QOpenGLWidget):
         self.overlay.setGeometry(self.rect())
 
     def initializeGL(self):
-        glClearColor(0.04, 0.06, 0.13, 1)
+        glClearColor(0.047, 0.027, 0.078, 1)
         glEnable(GL_DEPTH_TEST)
         glEnable(GL_LIGHTING)
         glEnable(GL_LIGHT0)
@@ -1203,18 +1457,18 @@ class RoomView(QOpenGLWidget):
         self._box(0, -0.03, 0, 8.0, 0.04, 6.0, (0.45, 0.31, 0.19))          # floor slab (top at y = -0.01)
         self._textured_quad("wood", ((-4, 0, 3), (4, 0, 3), (4, 0, -3), (-4, 0, -3)), (0, 1, 0),
                             (0.68, 0.47, 0.29), (2, 1.5))
-        self._box(0, 1.5, -3.05, 8.2, 3.0, 0.1, (0.84, 0.81, 0.76))         # back wall
+        self._box(0, 1.5, -3.05, 8.2, 3.0, 0.1, (0.80, 0.76, 0.85))         # back wall
         self._textured_quad("plaster", ((-4, 0, -2.999), (4, 0, -2.999), (4, 3, -2.999), (-4, 3, -2.999)),
-                            (0, 0, 1), (0.87, 0.84, 0.79), (4, 1.5))
-        self._box(-4.05, 1.5, 0, 0.1, 3.0, 6.1, (0.80, 0.77, 0.72))         # left wall
+                            (0, 0, 1), (0.83, 0.79, 0.89), (4, 1.5))
+        self._box(-4.05, 1.5, 0, 0.1, 3.0, 6.1, (0.76, 0.71, 0.82))         # left wall
         self._textured_quad("plaster", ((-3.999, 0, 3), (-3.999, 0, -3), (-3.999, 3, -3), (-3.999, 3, 3)),
-                            (1, 0, 0), (0.83, 0.80, 0.75), (3, 1.5))
+                            (1, 0, 0), (0.79, 0.74, 0.86), (3, 1.5))
         self._box(0, 0.06, -2.97, 8.0, 0.12, 0.06, (0.95, 0.94, 0.92))
         self._box(-3.97, 0.06, 0, 0.06, 0.12, 6.0, (0.95, 0.94, 0.92))
-        self._box(-1.6, 1.75, -2.98, 1.7, 1.2, 0.05, (0.75, 0.87, 0.98))   # window
-        self._box(0, 0.012, 0.6, 3.4, 0.024, 2.2, (0.45, 0.40, 0.62))       # rug
+        self._box(-1.6, 1.75, -2.98, 1.7, 1.2, 0.05, (0.86, 0.76, 0.98))   # window
+        self._box(0, 0.012, 0.6, 3.4, 0.024, 2.2, (0.48, 0.28, 0.60))       # rug
         self._textured_quad("fabric", ((-1.7, 0.025, 1.7), (1.7, 0.025, 1.7), (1.7, 0.025, -0.5),
-                                       (-1.7, 0.025, -0.5)), (0, 1, 0), (0.50, 0.45, 0.69), (4, 2.5))
+                                       (-1.7, 0.025, -0.5)), (0, 1, 0), (0.56, 0.32, 0.70), (4, 2.5))
 
     def _draw_shadows(self):
         """Soft shadows that follow each piece: they point away from the lamp, are short close to it and
@@ -1236,16 +1490,17 @@ class RoomView(QOpenGLWidget):
         for soft_x, soft_z in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
             glClear(GL_STENCIL_BUFFER_BIT)                     # each layer darkens a pixel only once
             for item in self.scene.items:
-                dx, dz = item.x - LAMP[0], item.z - LAMP[2]
+                ix, iz, rot, scale = self._shown(item)
+                dx, dz = ix - LAMP[0], iz - LAMP[2]
                 dist = math.hypot(dx, dz)
                 reach = min(SHADOW_MAX, dist * SHADOW_REACH) / max(dist, 1e-6)
                 sx, sz = dx * reach + soft_x * SHADOW_SOFT, dz * reach + soft_z * SHADOW_SOFT
                 glPushMatrix()
                 # flatten onto the floor: a point at height y slides by (sx*y, sz*y)
                 glMultMatrixf((1, 0, 0, 0,  sx, 0, sz, 0,  0, 0, 1, 0,  0, SHADOW_Y, 0, 1))
-                glTranslatef(item.x, 0, item.z)
-                glRotatef(item.rotation, 0, 1, 0)
-                glScalef(item.scale, item.scale, item.scale)
+                glTranslatef(ix, 0, iz)
+                glRotatef(rot, 0, 1, 0)
+                glScalef(scale, scale, scale)
                 for part in CATALOG[item.kind]["parts"]:
                     cx, cy, cz, w, h, d = part[:6]
                     glPushMatrix()
@@ -1264,9 +1519,10 @@ class RoomView(QOpenGLWidget):
 
     def _draw_item(self, item):
         glPushMatrix()
-        glTranslatef(item.x, 0, item.z)
-        glRotatef(item.rotation, 0, 1, 0)
-        glScalef(item.scale, item.scale, item.scale)
+        x, z, rot, scale = self._shown(item)
+        glTranslatef(x, 0, z)
+        glRotatef(rot, 0, 1, 0)
+        glScalef(scale, scale, scale)
         if item.glossy:
             glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, (0.55, 0.55, 0.55, 1))
             glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 55.0)
@@ -1278,10 +1534,10 @@ class RoomView(QOpenGLWidget):
             hx, h, hz = half_extents(item.kind)
             glDisable(GL_LIGHTING)
             if item is self.selected:
-                glColor3f(0.31, 0.55, 1.0)
+                glColor3f(0.85, 0.40, 1.0)
                 glLineWidth(2.5)
             else:                                   # softer outline while the cursor is just hovering
-                glColor3f(0.78, 0.86, 1.0)
+                glColor3f(0.92, 0.80, 1.0)
                 glLineWidth(1.6)
             for y in (0.0, h):
                 glBegin(GL_LINE_LOOP)
@@ -1297,6 +1553,12 @@ class RoomView(QOpenGLWidget):
         glPopMatrix()
 
     def paintGL(self):
+        if self._glide():
+            QTimer.singleShot(8, self.update)                    # keep going until every piece has arrived
+        before = (self.overlay.turn_at, self.overlay.turning)
+        self._place_turn_controls()
+        if before != (self.overlay.turn_at, self.overlay.turning):
+            self.overlay.update()
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)
         glMatrixMode(GL_PROJECTION)
         glLoadIdentity()

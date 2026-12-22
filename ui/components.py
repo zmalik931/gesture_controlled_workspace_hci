@@ -1,22 +1,25 @@
 """Reusable UI building blocks (cards, buttons, search bar, header, grids...)."""
 from __future__ import annotations
 
+import math
 from datetime import datetime
 
-from PySide6.QtCore import QEvent, QPoint, QPropertyAnimation, QRectF, QPointF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
+from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QRectF, QPointF, QSize, Qt, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QMenu, QPushButton, QScrollArea,
+                               QLabel, QLineEdit, QPushButton, QScrollArea,
                                QSizePolicy, QVBoxLayout, QWidget)
 
 from core.settings import settings
 from ui.art import file_factory, kind_for_room, scene_factory
 from ui.icons import draw_icon
-from ui.theme import (BG, BG_2, BLUE, BORDER, BORDER_LIGHT, ELECTRIC, FAINT, FOCUS, INPUT_BORDER, MUTED, PANEL,
-                      PANEL_2, TEXT, UI_SCALE, VIOLET)
+from ui.theme import (ACCENT, BG, BG_2, BORDER, FAINT, FOCUS, INPUT_BORDER, LAVENDER, MAGENTA, MUTED, PANEL, PANEL_2, TEXT,
+                      UI_SCALE, VIOLET, font)
 
-MIN_TEXT = 12      # smallest text size used anywhere (px)
-MIN_TARGET = 40    # smallest clickable height (px)
+MIN_TEXT = 14      # smallest text size used anywhere (px)
+TEXT_GROW = 1.12   # every label size in the app is multiplied by this
+MIN_TARGET = 46    # smallest button height (px)
+GROW = 4           # a hovered button grows by this many pixels on every side
 
 
 def make_label(text, size=13, weight=400, color=TEXT, wrap=False, rich=False):
@@ -24,7 +27,7 @@ def make_label(text, size=13, weight=400, color=TEXT, wrap=False, rich=False):
     if rich:
         lbl.setTextFormat(Qt.RichText)
     lbl.setWordWrap(wrap)
-    size = round(max(size, MIN_TEXT) * UI_SCALE)
+    size = round(max(size * TEXT_GROW, MIN_TEXT) * UI_SCALE)
     lbl.setStyleSheet(f"color:{color};font-size:{size}px;font-weight:{weight};background:transparent;")
     return lbl
 
@@ -38,13 +41,44 @@ def format_modified(dt: datetime) -> str:
     return f"{dt:%d %b %Y}"
 
 
-class HoverRepaint:
-    def enterEvent(self, e):
+class HoverGrow:
+    """Mixin for painted controls: self.grow animates 0 -> 1 while the mouse is over the control, and the paint code
+    uses it to enlarge the control. Room for the bigger size is reserved (GROW), so neighbours never move.
+    With 'Reduce motion' on, the control changes colour only."""
+    grow = 0.0
+
+    def _grow_to(self, target):
+        if settings.reduce_motion:
+            self.grow = 0.0
+            self.update()
+            return
+        anim = getattr(self, "_grow_anim", None)
+        if anim is None:
+            anim = self._grow_anim = QVariantAnimation(self)
+            anim.setDuration(140)
+            anim.setEasingCurve(QEasingCurve.OutCubic)
+            anim.valueChanged.connect(self._set_grow)
+        anim.stop()
+        anim.setStartValue(float(self.grow))
+        anim.setEndValue(float(target))
+        anim.start()
+
+    def _set_grow(self, value):
+        self.grow = float(value)
         self.update()
+
+    def grown(self, rect, inset=GROW):
+        """The rectangle to paint: inset at rest, the full widget when hovered."""
+        k = inset * (1 - self.grow) + 1
+        return QRectF(rect).adjusted(k, k, -k, -k)
+
+    def enterEvent(self, e):
+        if self.isEnabled():
+            self._grow_to(1.0)
         super().enterEvent(e)
 
     def leaveEvent(self, e):
-        self.update()
+        self._grow_to(0.0)
         super().leaveEvent(e)
 
 
@@ -67,22 +101,59 @@ class KeyActivate:
 
 
 class Backdrop(QWidget):
-    """Window background: navy gradient with soft violet/blue glows."""
+    """Window background: near-black purple with soft flowing ribbons. The ribbons are bright on the welcome screen and
+    faint behind the other pages, so they never compete with the content. Drawn once per window size."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.strength, self._cache, self._key = 1.0, None, None
+
+    def set_strength(self, value):
+        self.strength = value
+        self.update()
+
+    @staticmethod
+    def _ribbon(p, w, h, base, amp, phase, freq, depth, alpha):
+        """A folded sheet: many thin lines sliding from one wave to another."""
+        n, steps = 64, 72
+        p.setBrush(Qt.NoBrush)
+        for i in range(n):
+            t = i / (n - 1)
+            path = QPainterPath()
+            for s in range(steps + 1):
+                u = s / steps
+                y = (base + amp * math.sin(u * freq + phase + t * 1.1) * (1 - 0.35 * t)
+                     + depth * t * (0.55 + 0.45 * math.sin(u * 2.3 + phase * 0.7)))
+                pt = QPointF(u * w, y * h)
+                path.lineTo(pt) if s else path.moveTo(pt)
+            g = QLinearGradient(0, 0, w, 0)
+            a = alpha * (1 - t) ** 1.4
+            for pos, col, k in ((0.0, MAGENTA, 0.35), (0.35, MAGENTA, 1.0), (0.7, VIOLET, 0.9), (1.0, VIOLET, 0.3)):
+                c = QColor(col); c.setAlphaF(min(1.0, a * k)); g.setColorAt(pos, c)
+            p.setPen(QPen(g, max(1.0, h * depth / n * 1.25)))
+            p.drawPath(path)
+
+    def _render(self, w, h):
+        pm = QPixmap(w, h)
+        pm.fill(QColor(BG))
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        g = QLinearGradient(0, 0, w, h)
+        g.setColorAt(0, QColor(BG_2)); g.setColorAt(0.55, QColor(BG)); g.setColorAt(1, QColor(BG_2))
+        p.fillRect(0, 0, w, h, g)
+        k = self.strength
+        self._ribbon(p, w, h, 0.66, 0.10, 0.4, 5.2, 0.30, 0.30 * k)
+        self._ribbon(p, w, h, 0.78, 0.08, 2.6, 4.4, 0.24, 0.36 * k)
+        p.end()
+        return pm
+
     def paintEvent(self, e):
-        p = QPainter(self)
-        r = QRectF(self.rect())
-        g = QLinearGradient(0, 0, 0, r.height())
-        g.setColorAt(0, QColor(BG_2)); g.setColorAt(1, QColor(BG))
-        p.fillRect(r, g)
-        for cx, cy, col in ((r.width() * 0.88, 0, QColor(139, 92, 246, 48)),
-                            (r.width() * 0.25, r.height(), QColor(59, 130, 246, 34))):
-            glow = QRadialGradient(QPointF(cx, cy), max(r.width(), 400) * 0.5)
-            glow.setColorAt(0, col)
-            glow.setColorAt(1, QColor(col.red(), col.green(), col.blue(), 0))
-            p.fillRect(r, glow)
+        key = (self.width(), self.height(), self.strength)
+        if key != self._key:
+            self._cache, self._key = self._render(max(2, self.width()), max(2, self.height())), key
+        QPainter(self).drawPixmap(0, 0, self._cache)
 
 
-class Card(QFrame):
+class Card(HoverGrow, QFrame):
     """Rounded panel with shadow; if clickable it glows on hover and emits clicked."""
     clicked = Signal()
 
@@ -112,7 +183,7 @@ class Card(QFrame):
         self._hover = hover
         if self._glow:
             self._anim.setDuration(0 if settings.reduce_motion else 180)
-            self._shadow.setColor(QColor(79, 140, 255, 150) if hover else QColor(0, 0, 0, 110))
+            self._shadow.setColor(QColor(199, 125, 255, 130) if hover else QColor(0, 0, 0, 110))
             self._anim.stop()
             self._anim.setStartValue(self._shadow.blurRadius())
             self._anim.setEndValue(38.0 if hover else 22.0)
@@ -121,7 +192,8 @@ class Card(QFrame):
 
     def enterEvent(self, e):
         self._set_hover(True)
-        super().enterEvent(e)
+        if self._clickable:
+            super().enterEvent(e)
 
     def leaveEvent(self, e):
         self._set_hover(False)
@@ -130,11 +202,11 @@ class Card(QFrame):
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        r = self.grown(self.rect()) if self._clickable else QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         g = QLinearGradient(r.topLeft(), r.bottomRight())
         g.setColorAt(0, QColor(self._fill[0])); g.setColorAt(1, QColor(self._fill[1]))
         p.setBrush(g)
-        p.setPen(QPen(QColor(ELECTRIC if (self._hover and self._glow) else BORDER), 1.2))
+        p.setPen(QPen(QColor(ACCENT if (self._hover and self._glow) else BORDER), 1.2))
         p.drawRoundedRect(r, self._radius, self._radius)
         if self._clickable and self.hasFocus():
             draw_focus_ring(p, r, self._radius)
@@ -151,42 +223,67 @@ class Card(QFrame):
         super().mouseReleaseEvent(e)
 
 
-class GradientButton(KeyActivate, HoverRepaint, QPushButton):
-    def __init__(self, text, primary=True, height=46, parent=None, danger=False):
+class GradientButton(KeyActivate, HoverGrow, QPushButton):
+    """The app's button. Filled gradient = main action, outlined = secondary, red outline = destructive.
+    It grows a little when the mouse is over it and shrinks back when pressed."""
+    def __init__(self, text, primary=True, height=46, parent=None, danger=False, icon=None):
         super().__init__(text, parent)
         self.primary = primary
         self.danger = danger            # destructive action: red outline and text
-        self.setFixedHeight(max(height, MIN_TARGET))
+        self.icon_name = icon
+        self.setFixedHeight(round(max(height + 4, MIN_TARGET) * UI_SCALE) + 2 * GROW)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
         self.setAccessibleName(text.strip("+←→ ").strip() or text)
-        self.setMinimumWidth(len(text) * 8 + 40)
-        f = QFont(self.font()); f.setPixelSize(13); f.setWeight(QFont.Weight.DemiBold)
-        self.setFont(f)
+        self._font = font(15, 600)
+
+    def _content_width(self):
+        return QFontMetrics(self._font).horizontalAdvance(self.text()) + (28 if self.icon_name else 0)
+
+    def sizeHint(self):
+        return QSize(self._content_width() + 48 + 2 * GROW, self.height())
+
+    def minimumSizeHint(self):
+        return QSize(self._content_width() + 20 + 2 * GROW, self.height())
 
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        hover, down = self.underMouse(), self.isDown()
-        if self.primary:
-            c1, c2 = QColor(BLUE), QColor(VIOLET)
-            if hover:
-                c1, c2 = c1.lighter(114), c2.lighter(114)
+        hover, down, on = self.underMouse() and self.isEnabled(), self.isDown(), self.isEnabled()
+        r = self.grown(self.rect())
+        if down:
+            r = r.adjusted(2, 2, -2, -2)
+        radius = 14
+        if self.primary and on:
+            c1, c2 = QColor(MAGENTA), QColor(VIOLET)
             if down:
                 c1, c2 = c1.darker(118), c2.darker(118)
             g = QLinearGradient(r.topLeft(), r.topRight())
             g.setColorAt(0, c1); g.setColorAt(1, c2)
-            p.setPen(Qt.NoPen); p.setBrush(g)
+            p.setPen(QPen(QColor(255, 255, 255, 150 if hover else 45), 1.2)); p.setBrush(g)
         else:
-            p.setBrush(QColor(255, 255, 255, 34 if down else (20 if hover else 8)))
-            p.setPen(QPen(QColor("#EF4444" if self.danger else (ELECTRIC if hover else INPUT_BORDER)), 1.4))
-        p.drawRoundedRect(r, 12, 12)
-        p.setPen(QColor("#FCA5A5" if self.danger and self.isEnabled() else (TEXT if self.isEnabled() else FAINT)))
-        p.setFont(self.font())
-        p.drawText(r, Qt.AlignCenter, self.text())
+            p.setBrush(QColor(199, 125, 255, 70 if down else (48 if hover else 20)) if not self.danger
+                       else QColor(239, 68, 68, 80 if down else (50 if hover else 14)))
+            p.setPen(QPen(QColor("#EF4444" if self.danger else (ACCENT if hover else INPUT_BORDER)), 1.6))
+        p.drawRoundedRect(r, radius, radius)
+        color = QColor("#FCA5A5" if self.danger and on else (TEXT if on else FAINT))
+        p.setPen(color)
+        p.setFont(self._font)
+        p.save()
+        k = 1 + 0.05 * self.grow                          # the text grows with the button
+        p.translate(r.center()); p.scale(k, k); p.translate(-r.center())
+        if self.icon_name:
+            gap = 10 if self.text() else 0
+            w = p.fontMetrics().horizontalAdvance(self.text()) + 20 + gap
+            x = r.center().x() - w / 2
+            draw_icon(p, self.icon_name, QRectF(x, r.center().y() - 10, 20, 20), color, 2.0)
+            p.drawText(QRectF(x + 20 + gap, r.y(), w, r.height()), Qt.AlignVCenter | Qt.AlignLeft, self.text())
+        else:
+            p.drawText(r, Qt.AlignCenter, self.text())
+        p.restore()
         if self.hasFocus():
-            draw_focus_ring(p, r, 12)
+            draw_focus_ring(p, r, radius)
 
 
 class IconLabel(QWidget):
@@ -211,18 +308,18 @@ class IconBadge(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         g = QLinearGradient(r.topLeft(), r.bottomRight())
-        g.setColorAt(0, QColor(59, 130, 246, 90)); g.setColorAt(1, QColor(139, 92, 246, 90))
-        p.setBrush(g); p.setPen(QPen(QColor(79, 140, 255, 110), 1))
+        g.setColorAt(0, QColor(191, 90, 220, 90)); g.setColorAt(1, QColor(182, 92, 255, 90))
+        p.setBrush(g); p.setPen(QPen(QColor(199, 125, 255, 110), 1))
         p.drawRoundedRect(r, r.width() * 0.3, r.width() * 0.3)
         k = r.width() * 0.52
-        draw_icon(p, self.name, QRectF(r.center().x() - k / 2, r.center().y() - k / 2, k, k), "#C7D8FF")
+        draw_icon(p, self.name, QRectF(r.center().x() - k / 2, r.center().y() - k / 2, k, k), "#EBD3FF")
 
 
-class IconButton(KeyActivate, HoverRepaint, QPushButton):
-    def __init__(self, name, tooltip="", size=40, parent=None):
+class IconButton(KeyActivate, HoverGrow, QPushButton):
+    def __init__(self, name, tooltip="", size=46, parent=None, danger=False):
         super().__init__(parent)
-        self.name = name
-        size = max(size, 44)
+        self.name, self.danger = name, danger
+        size = max(size, MIN_TARGET) + 2 * GROW
         self.setFixedSize(size, size)
         self.setToolTip(tooltip)
         self.setAccessibleName(tooltip or name)
@@ -232,38 +329,19 @@ class IconButton(KeyActivate, HoverRepaint, QPushButton):
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        r = self.grown(self.rect())
         hover = self.underMouse()
-        p.setBrush(QColor(79, 140, 255, 45 if self.isDown() else (26 if hover else 0)) if hover else QColor(PANEL))
-        p.setPen(QPen(QColor(ELECTRIC if hover else INPUT_BORDER), 1.2))
-        p.drawEllipse(r)
+        tint = QColor(239, 68, 68) if self.danger else QColor(199, 125, 255)
+        tint.setAlpha(80 if self.isDown() else (50 if hover else 18))
+        p.setBrush(tint)
+        p.setPen(QPen(QColor("#EF4444" if self.danger else (ACCENT if hover else INPUT_BORDER)), 1.6))
+        p.drawRoundedRect(r, 14, 14)
+        k = 22 + 3 * self.grow
         c = r.center()
-        if self.name == "help":
-            f = QFont(self.font()); f.setPixelSize(19); f.setWeight(QFont.Weight.Bold)
-            p.setFont(f); p.setPen(QColor(TEXT if hover else MUTED))
-            p.drawText(r, Qt.AlignCenter, "?")
-        else:
-            draw_icon(p, self.name, QRectF(c.x() - 10, c.y() - 10, 20, 20), TEXT if hover else MUTED)
+        color = "#FCA5A5" if self.danger else (TEXT if hover else LAVENDER)
+        draw_icon(p, self.name, QRectF(c.x() - k / 2, c.y() - k / 2, k, k), color, 2.0)
         if self.hasFocus():
-            draw_focus_ring(p, r.adjusted(1, 1, -1, -1), r.width() / 2)
-
-
-class Avatar(QWidget):
-    def __init__(self, letter="G", size=40, parent=None):
-        super().__init__(parent)
-        self.letter = letter
-        self.setFixedSize(size, size)
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        g = QLinearGradient(r.topLeft(), r.bottomRight())
-        g.setColorAt(0, QColor(BLUE)); g.setColorAt(1, QColor(VIOLET))
-        p.setPen(Qt.NoPen); p.setBrush(g); p.drawEllipse(r)
-        f = QFont(self.font()); f.setPixelSize(int(r.height() * 0.42)); f.setBold(True)
-        p.setFont(f); p.setPen(QColor("white"))
-        p.drawText(r, Qt.AlignCenter, self.letter)
+            draw_focus_ring(p, r, 14)
 
 
 class RoundedImage(QWidget):
@@ -295,7 +373,7 @@ class SearchBar(QFrame):
 
     def __init__(self, placeholder="Search your projects...", parent=None):
         super().__init__(parent)
-        self.setFixedHeight(42)
+        self.setFixedHeight(48)
         self.setMinimumWidth(240)
         self._focus = False
         lay = QHBoxLayout(self)
@@ -306,8 +384,7 @@ class SearchBar(QFrame):
         self.edit.setPlaceholderText(placeholder)
         self.edit.setAccessibleName(placeholder.rstrip("."))
         self.edit.setClearButtonEnabled(True)
-        self.edit.setStyleSheet("QLineEdit{background:transparent;border:none;color:#F1F5F9;"
-                                "font-size:14px;selection-background-color:#2563EB;}")
+        self.edit.setStyleSheet("QLineEdit,QLineEdit:focus,QLineEdit:hover{background:transparent;border:none;padding:0;}")
         self.edit.textChanged.connect(self.textChanged)
         self.edit.installEventFilter(self)
         lay.addWidget(self.edit, 1)
@@ -331,7 +408,7 @@ class Header(QWidget):
     def __init__(self, title, show_search=False, search_placeholder="Search your projects...", subtitle="", parent=None):
         super().__init__(parent)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(32, 22, 32, 14)
+        lay.setContentsMargins(36, 24, 36, 12)
         lay.setSpacing(12)
         col = QVBoxLayout()
         col.setSpacing(2)
@@ -350,7 +427,6 @@ class Header(QWidget):
         self.help = IconButton("help", "Help and gesture guide (F1)")
         self.help.clicked.connect(self._help)
         lay.addWidget(self.help)
-        lay.addWidget(Avatar("G", 40))
 
     def _help(self):
         from ui.help_dialog import HelpDialog
@@ -376,8 +452,8 @@ class ScrollPage(QWidget):
         inner = QWidget()
         inner.setObjectName("Inner")
         self.body = QVBoxLayout(inner)
-        self.body.setContentsMargins(32, 8, 32, 32)
-        self.body.setSpacing(28)
+        self.body.setContentsMargins(36, 10, 36, 36)
+        self.body.setSpacing(24)
         self.scroll.setWidget(inner)
         outer.addWidget(self.scroll, 1)
 
@@ -422,25 +498,18 @@ class FlowGrid(QWidget):
 
 
 class ActionCard(Card):
-    def __init__(self, icon, title, desc, scene, parent=None):
+    """Shortcut tile: icon and name. The description is the tooltip."""
+    def __init__(self, icon, title, desc, scene=None, parent=None):
         super().__init__(clickable=True, radius=18, parent=parent)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 12, 12, 14)
-        lay.setSpacing(12)
-        img = RoundedImage(scene_factory(scene), 12)
-        img.setFixedHeight(84)
-        lay.addWidget(img)
-        row = QHBoxLayout()
-        row.setContentsMargins(6, 0, 6, 0)
-        row.setSpacing(12)
-        row.addWidget(IconBadge(icon, 42), 0, Qt.AlignTop)
-        col = QVBoxLayout()
-        col.setSpacing(2)
-        col.addWidget(make_label(title, 15, 600))
-        col.addWidget(make_label(desc, 12, 400, MUTED, True))
-        row.addLayout(col, 1)
-        row.addWidget(make_label("→", 18, 400, ELECTRIC), 0, Qt.AlignVCenter)
-        lay.addLayout(row)
+        self.setToolTip(desc)
+        self.setAccessibleName(title)
+        self.setAccessibleDescription(desc)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(16)
+        lay.addWidget(IconBadge(icon, 48))
+        lay.addWidget(make_label(title, 15, 600), 1)
+        lay.addWidget(IconLabel("right", 22, ACCENT))
 
 
 class ProjectCard(Card):
@@ -451,11 +520,11 @@ class ProjectCard(Card):
         super().__init__(clickable=True, radius=16, parent=parent)
         self.project = project
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 10, 10, 12)
-        lay.setSpacing(6)
+        lay.setContentsMargins(16, 16, 16, 14)
+        lay.setSpacing(4)
         factory = file_factory(project.thumbnail) if project.thumbnail else scene_factory(kind_for_room(project.room_type))
         img = RoundedImage(factory, 12)
-        img.setFixedHeight(130)
+        img.setFixedHeight(150)
         lay.addWidget(img)
         name = make_label(project.name, 15, 600)
         name.setContentsMargins(4, 6, 4, 0)
@@ -465,11 +534,10 @@ class ProjectCard(Card):
         lay.addWidget(meta)
         row = QHBoxLayout()
         row.setSpacing(8)
-        btn = GradientButton("Open project", primary=False, height=40)
+        btn = GradientButton("Open project", primary=False, height=42)
         btn.clicked.connect(lambda: self.open_requested.emit(self.project))
         row.addWidget(btn, 1)
-        rm = GradientButton("Delete", primary=False, height=40, danger=True)
-        rm.setToolTip("Delete this project (you will be asked to confirm)")
+        rm = IconButton("trash", "Delete this project (you will be asked to confirm)", danger=True)
         rm.setAccessibleName(f"Delete {project.name}")
         rm.clicked.connect(lambda: self.delete_requested.emit(self.project))
         row.addWidget(rm)
@@ -493,8 +561,7 @@ class EmptyState(Card):
         self.text = make_label("", 13, 400, MUTED, True)
         self.text.setAlignment(Qt.AlignCenter)
         self.text.setFixedWidth(420)
-        self.text.setMinimumHeight(60)
-        self.button = GradientButton("+ Create Your First Project")
+        self.button = GradientButton("+ Create new project")
         self.button.clicked.connect(self.create_clicked)
         lay.addWidget(self.badge, 0, Qt.AlignHCenter)
         lay.addWidget(self.title, 0, Qt.AlignHCenter)
@@ -504,8 +571,7 @@ class EmptyState(Card):
 
     def set_default_mode(self):
         self.title.setText("No projects yet")
-        self.text.setText("Your saved interior designs will appear here. "
-                          "Start with a room and furnish it using hand gestures.")
+        self.text.setText("Your saved designs will appear here.")
         self.button.show()
 
     def set_search_mode(self, query):

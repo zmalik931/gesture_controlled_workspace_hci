@@ -4,12 +4,10 @@ Each participant does four timed tasks (move / rotate / resize / combined) on a 
 hand gestures and once with the mouse. Completion time and errors are logged to study_logs/tasks.csv and the
 System Usability Scale (SUS) answers to study_logs/sus.csv - ready for the evaluation chapter of the report."""
 import math
-import tempfile
 import time
-from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QPainter, QPen, QPixmap, QPolygonF, QShortcut
+from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QRadioButton, QVBoxLayout, QWidget)
 
@@ -35,20 +33,6 @@ STICKY = 0.35                 # assistance: a pinch that slips for less than thi
 MAGNET_ZONE = 0.16            # assistance: the magnet starts this close to the target (fraction of the pad size)
 MAGNET_PULL = 0.07            # how strongly it pulls on each 40 ms step
 ASSIST_GRAB = 2.2             # with assistance on, the grab area around the square is this much bigger
-
-
-def _tick_icon():
-    """A small green tick (PNG in the temp folder) for the checked state of check boxes and radio buttons."""
-    path = Path(tempfile.gettempdir()) / "gestura_tick.png"
-    pm = QPixmap(16, 16)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setPen(QPen(QColor(GREEN), 2.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-    p.drawPolyline(QPolygonF([QPointF(3, 8.5), QPointF(6.7, 12), QPointF(13, 4.2)]))
-    p.end()
-    pm.save(str(path))
-    return path.as_posix()
 
 
 class StudyPad(PracticePad):
@@ -160,7 +144,7 @@ class StudyPad(PracticePad):
         if self.input_mode != "gesture":
             return
         super().apply_gesture(gf)
-        self._rotating = gf.mode == "rotate"
+        self._rotating = gf.mode == "rotate" or self._turn is not None
         if gf.resize_started:
             self._was_grabbing = False       # switching to two-hand resize is not a mistake
         self._after_input()
@@ -175,7 +159,9 @@ class StudyPad(PracticePad):
         if e.button() == Qt.LeftButton:
             m = self._mapped(e.position())
             w, h = self._area()
-            if math.hypot((m[0] - self.center[0]) * w, (m[1] - self.center[1]) * h) <= self._radius():
+            if self._on_handle(m):
+                self._turn, self._rotating = m[0], True
+            elif math.hypot((m[0] - self.center[0]) * w, (m[1] - self.center[1]) * h) <= self._radius():
                 self._grab = (self.center[0] - m[0], self.center[1] - m[1])
         elif e.button() == Qt.RightButton:
             self._rot_last = e.position().x()
@@ -186,7 +172,9 @@ class StudyPad(PracticePad):
         if self.input_mode != "mouse":
             return
         self._hover = self._mapped(e.position())
-        if self._grab:
+        if self._turn is not None:
+            self._turn_to(self._hover[0])
+        elif self._grab:
             m = self._mapped(e.position())
             w, h = self._area()
             half = min(w, h) * 0.14 * self.factor * 1.3
@@ -200,6 +188,7 @@ class StudyPad(PracticePad):
     def mouseReleaseEvent(self, e):
         self._grab = None
         self._rot_last = None
+        self._turn, self._rotating = None, False
         self._after_input()
         self.update()
 
@@ -224,7 +213,7 @@ class StudyPad(PracticePad):
             r = self._radius()
             inside = pointer is not None and math.hypot((pointer[0] - self.center[0]) * w,
                                                         (pointer[1] - self.center[1]) * h) <= r
-            p.setPen(QPen(QColor(GREEN) if inside else QColor(139, 92, 246, 170), 2.2, Qt.SolidLine if inside else Qt.DotLine))
+            p.setPen(QPen(QColor(GREEN) if inside else QColor(182, 92, 255, 170), 2.2, Qt.SolidLine if inside else Qt.DotLine))
             p.setBrush(QColor(52, 211, 153, 28) if inside else Qt.NoBrush)
             p.drawEllipse(QPointF(self.center[0] * w, self.center[1] * h), r, r)
             if inside:                                       # nearest-piece highlight: the square glows when it is the one you would grab
@@ -256,18 +245,18 @@ class StudyPage(ScrollPage):
         self.running = False
         self.sus_groups = []
 
-        self.intro = make_label(
-            "Run this with real participants (aim for 8-12). Alternate which condition goes first so practice "
-            "does not bias the result. Results are saved to the study_logs folder next to the app.",
-            13, 400, MUTED, True)
+        self.intro = make_label("Alternate which input goes first. Results are saved in the study_logs folder.",
+                                13, 400, MUTED, True)
+        self.intro.setToolTip("Run this with real participants (aim for 8-12). Alternating the order stops practice "
+                              "from biasing the result.")
         self.body.addWidget(self.intro)
-        self.session_line = make_label("", 13, 600, "#8FB4FF", True)   # replaces the setup box while a session runs
+        self.session_line = make_label("", 13, 600, "#DDB3FF", True)   # replaces the setup box while a session runs
         self.session_line.hide()
         self.body.addWidget(self.session_line)
 
         top = QHBoxLayout()
         top.setSpacing(20)
-        left = QWidget()
+        left = self.left_column = QWidget()
         left.setFixedWidth(340)
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
@@ -301,29 +290,20 @@ class StudyPage(ScrollPage):
         lay.setContentsMargins(16, 14, 16, 16)
         lay.setSpacing(10)
         lay.addWidget(make_label("Session setup", 15, 700))
-        edit_style = ("QLineEdit,QComboBox{background:#0E1428;border:1px solid #25304F;border-radius:10px;"
-                      "padding:9px 12px;color:#F1F5F9;}QLineEdit:focus{border-color:#4F8CFF;}"
-                      "QComboBox QAbstractItemView{background:#0E1428;color:#F1F5F9;}")
         self.pid = QLineEdit()
         self.pid.setPlaceholderText("Participant ID (e.g. P01)")
         self.condition = QComboBox()
         self.condition.addItem("Hand gestures", "gesture")
         self.condition.addItem("Mouse (baseline)", "mouse")
-        for w in (self.pid, self.condition):
-            w.setStyleSheet(edit_style)
         self.condition.currentIndexChanged.connect(self._set_condition)
         self.assist_box = QComboBox()
         self.assist_box.addItem("Assistance off", False)
         self.assist_box.addItem("Assistance on", True)
-        self.assist_box.setStyleSheet(edit_style)
         self.assist_box.currentIndexChanged.connect(self._set_assist)
         lay.addWidget(self.pid)
         lay.addWidget(self.condition)
         lay.addWidget(self.assist_box)
         self.consent = QCheckBox("I agree to take part")
-        self.consent.setStyleSheet("QCheckBox{color:#F1F5F9;spacing:8px;}"
-                                   "QCheckBox::indicator{width:20px;height:20px;border-radius:5px;border:2px solid #6B7BA8;background:#0E1428;}"
-                                   f"QCheckBox::indicator:checked{{border:2px solid {GREEN};image:url(\"{_tick_icon()}\");}}")
         note = make_label("Your results are saved on this computer under an ID, not your name. "
                           "Camera video is not recorded. You can stop at any time.", 12, 400, MUTED, True)
         self.pid.textChanged.connect(lambda _t: self.consent.setChecked(False))   # new person, new consent
@@ -336,14 +316,15 @@ class StudyPage(ScrollPage):
         lay = QVBoxLayout(card)
         lay.setContentsMargins(16, 14, 16, 16)
         lay.setSpacing(10)
-        lay.addWidget(make_label("Camera (gesture condition)", 15, 700))
-        self.preview = QLabel("Camera is off")
+        lay.addWidget(make_label("Camera", 15, 700))
+        self.preview = QLabel("")
         self.preview.setAlignment(Qt.AlignCenter)
         self.preview.setFixedSize(300, 190)
-        self.preview.setStyleSheet("background:#070B18;border-radius:10px;color:#A8B5C9;")
+        self.preview.setStyleSheet("background:#07040C;border-radius:12px;color:#BDAED0;")
+        self.preview.hide()                                    # shown only while the camera is on
         lay.addWidget(self.preview, 0, Qt.AlignHCenter)
-        self.cam_status = make_label("Off.", 12, 400, MUTED, True)
-        self.cam_btn = GradientButton("Start camera", height=38)
+        self.cam_status = make_label("Off", 13, 400, MUTED, True)
+        self.cam_btn = GradientButton("Start camera", height=44, icon="camera")
         self.cam_btn.clicked.connect(self._toggle_camera)
         lay.addWidget(self.cam_status)
         lay.addWidget(self.cam_btn)
@@ -356,15 +337,15 @@ class StudyPage(ScrollPage):
         lay.setContentsMargins(16, 14, 16, 16)
         lay.setSpacing(10)
         self.task_title = make_label("Task 1 of 4", 15, 700)
-        self.task_text = make_label("", 13, 600, "#8FB4FF", True)
+        self.task_text = make_label("", 13, 600, "#DDB3FF", True)
         self.clock_label = make_label("", 12, 400, MUTED)
         self.pad = StudyPad()
         self.pad.setMinimumHeight(340)
         row = QHBoxLayout()
         row.setSpacing(10)
-        self.start_btn = GradientButton("Start task 1", height=38)
+        self.start_btn = GradientButton("Start task 1", height=42)
         self.start_btn.clicked.connect(self._start_task)
-        self.skip_btn = GradientButton("Give up on this task", primary=False, height=38)
+        self.skip_btn = GradientButton("Give up on this task", primary=False, height=42)
         self.skip_btn.clicked.connect(self._skip)
         self.skip_btn.hide()
         row.addWidget(self.start_btn)
@@ -390,25 +371,17 @@ class StudyPage(ScrollPage):
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(8)
-        tick = _tick_icon()
-        style = ("QRadioButton{color:#CBD5E1;spacing:6px;}"
-                 "QRadioButton::indicator{width:20px;height:20px;border-radius:11px;border:2px solid #6B7BA8;background:#0E1428;}"
-                 "QRadioButton::indicator:hover{border-color:#8FB4FF;}"
-                 f"QRadioButton::indicator:checked{{border:2px solid {GREEN};image:url(\"{tick}\");}}")
         for i, q in enumerate(SUS_QUESTIONS):
-            grid.addWidget(make_label(f"{i + 1}. {q}", 12, 400, "#E2E8F0", True), i, 0)
+            grid.addWidget(make_label(f"{i + 1}. {q}", 13, 400, "#EDE4F7", True), i, 0)
             group = QButtonGroup(self)
             for v in range(1, 6):
                 rb = QRadioButton(str(v))
-                rb.setStyleSheet(style)
                 group.addButton(rb, v)
                 grid.addWidget(rb, i, v)
             self.sus_groups.append(group)
         grid.setColumnStretch(0, 1)
         lay.addLayout(grid)
         self.fatigue = QComboBox()
-        self.fatigue.setStyleSheet("QComboBox{background:#0E1428;border:1px solid #25304F;border-radius:8px;"
-                                   "padding:6px 10px;color:#F1F5F9;}QComboBox QAbstractItemView{background:#0E1428;color:#F1F5F9;}")
         for v, t in enumerate(["1 - no arm fatigue", "2", "3", "4", "5 - very tired arm"], start=1):
             self.fatigue.addItem(t, v)
         frow = QHBoxLayout()
@@ -416,7 +389,7 @@ class StudyPage(ScrollPage):
         frow.addWidget(self.fatigue)
         frow.addStretch(1)
         lay.addLayout(frow)
-        self.sus_btn = GradientButton("Save answers", height=38)
+        self.sus_btn = GradientButton("Save answers", height=42)
         self.sus_btn.clicked.connect(self._save_sus)
         self.sus_result = make_label("", 13, 600, GREEN, True)
         lay.addWidget(self.sus_btn)
@@ -465,6 +438,7 @@ class StudyPage(ScrollPage):
         self.assist_box.setEnabled(False)
         self.consent.setEnabled(False)
         self.sus_card.hide()
+        self.left_column.setVisible(self._mode() == "gesture")     # nothing to show there with the mouse
         self.setup_card.hide()                      # task and camera fit on one screen, no scrolling
         self.intro.hide()
         self.session_line.setText(f"Participant {self.pid.text().strip()}  ·  "
@@ -532,6 +506,7 @@ class StudyPage(ScrollPage):
         print(f"[study] {self.pid.text().strip()} {self._mode()} SUS = {score:.1f} ({sus_label(score)})")   # researcher only
         self.sus_result.setText("Thank you! Your answers have been saved.")
         self.setup_card.show()
+        self.left_column.show()
         self.intro.show()
         self.session_line.hide()
         self.scroll.verticalScrollBar().setValue(0)
@@ -564,6 +539,7 @@ class StudyPage(ScrollPage):
         self.worker.status.connect(self._on_status)
         self.worker.finished.connect(self._on_worker_finished)
         self.cam_btn.setText("Stop camera")
+        self.preview.show()
         self.cam_status.setText("Starting camera...")
         self.worker.start()
 
@@ -593,8 +569,8 @@ class StudyPage(ScrollPage):
         try:
             self.cam_btn.setText("Start camera")
             self.preview.clear()
-            self.preview.setText("Camera is off")
-            self.cam_status.setText("Off.")
+            self.preview.hide()
+            self.cam_status.setText("Off")
             self.pad.clear_cursor()
         except RuntimeError:
             pass
